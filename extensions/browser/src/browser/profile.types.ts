@@ -14,7 +14,8 @@ export type ResolvedBrowserProfile = {
   mcpCommand?: string;
   mcpArgs?: string[];
   color: string;
-  driver: "openclaw" | "existing-session" | "extension";
+  driver: "openclaw" | "existing-session" | "extension" | "hub";
+  hub?: { connection: string; origin: string; browserId: string; agent: string; fingerprintEnv: string };
   executablePath?: string;
   headless: boolean;
   headlessSource?: "profile" | "config" | "default";

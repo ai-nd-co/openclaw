@@ -69,6 +69,7 @@ async function resolveGatewayRelay(resource: string) {
     throw new Error(`Extension browser profile "${profileName}" was not found`);
   }
   const relay = await ensureExtensionRelayForProfile(state, resolved);
+  if (relay.ownership === "hub") throw new Error("Local extension ingress cannot use a Hub browser");
   const runtime = state.profiles.get(profileName);
   if (!runtime) {
     throw new Error("Gateway relay profile is unavailable");

@@ -2,6 +2,10 @@
 // These functions handle installation identity only, never grants or admission.
 import { hasExactKeys } from "./strict-json.js";
 
+// Allow a small server clock lead in the upper sanity bound only. The server
+// still enforces its original 30-second expiry; expired values get no grace.
+export const HUB_CHALLENGE_FUTURE_MAX_MS = 35_000;
+
 function encode(bytes) {
   return btoa(String.fromCharCode(...bytes))
     .replaceAll("+", "-")
@@ -78,7 +82,7 @@ export function createHubInstallationProof({
     nonceBytes(challenge.nonce);
     const currentTime = now();
     if (!Number.isSafeInteger(challenge.expiresAt) || challenge.expiresAt <= currentTime ||
-        challenge.expiresAt > currentTime + 30_000) {
+        challenge.expiresAt > currentTime + HUB_CHALLENGE_FUTURE_MAX_MS) {
       throw new Error("Hub challenge expired or exceeds its lifetime");
     }
     const bytes = new TextEncoder().encode(

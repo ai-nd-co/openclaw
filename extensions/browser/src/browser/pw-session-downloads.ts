@@ -1,3 +1,4 @@
+import { armPreparedDownloadTransport } from "./pw-download-transport.js";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "playwright-core";
@@ -24,12 +25,22 @@ export function beginActionDownloadCaptureOnPage(
   page: Page,
   opts: {
     beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+    signal?: AbortSignal;
   } = {},
 ): {
+  ready: Promise<void>;
   drain: (opts?: { firstEventGraceMs?: number }) => Promise<BrowserDownloadResult[] | undefined>;
   dispose: () => void;
 } {
   const state = ensurePageState(page);
+  const controller = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
+  let releaseTransport: (() => Promise<void>) | undefined;
+  let transportError: Error | undefined;
+  const ready = armPreparedDownloadTransport(page, signal, (error) => { transportError = error; }).then(async (release) => {
+    if (controller.signal.aborted) await release?.(); else releaseTransport = release;
+  });
+  void ready.catch(() => {});
   const capture: ActionDownloadCapture = {
     pending: [],
     waiters: [],
@@ -48,7 +59,10 @@ export function beginActionDownloadCaptureOnPage(
   };
 
   return {
+    ready,
     drain: async (drainOpts = {}) => {
+      await ready;
+      if (transportError) throw transportError;
       const waitForEvent = async (timeoutMs: number) => {
         await new Promise<void>((resolve) => {
           const finish = () => {
@@ -79,9 +93,15 @@ export function beginActionDownloadCaptureOnPage(
       // Establish event ownership before awaiting file I/O. Slow saves must not
       // hold the action window open and absorb unrelated later downloads.
       detach();
-      const downloads = await Promise.all(capture.pending);
+      const downloads = await Promise.all(capture.pending).catch((error: unknown) => { throw transportError ?? error; });
+      if (transportError) throw transportError;
       return downloads.length > 0 ? downloads : undefined;
     },
-    dispose: detach,
+    dispose: () => {
+      controller.abort(new Error("Action download capture ended"));
+      detach();
+      void releaseTransport?.().catch(() => {});
+      releaseTransport = undefined;
+    },
   };
 }

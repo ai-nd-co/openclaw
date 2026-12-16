@@ -292,6 +292,7 @@ export async function navigateViaPlaywright(
     });
     void downloadCapture.promise.catch(() => {});
     try {
+      await downloadCapture.ready;
       const response = await navigate();
       downloadCapture.cancel();
       return { response };

@@ -1,5 +1,68 @@
+// Chrome refuses chrome.debugger.attach while the tab holds another extension's
+// frame (password managers inject them into login fields). A reload usually
+// clears it until that extension injects again.
+const FOREIGN_EXTENSION_FRAME = /^Cannot access a chrome-extension:\/\/ URL of different extension\.?$/u;
+const RELOAD_RECOVERY = { completeTimeoutMs: 15_000, retryDelayMs: 1_000, pollMs: 100 };
+
+const isForeignFrameError = (error) => FOREIGN_EXTENSION_FRAME.test(String(error?.message ?? ""));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /** Physical debugger attachments and cleanup debt belong to exact native acquisitions. */
-export function createRelayDebugger({ policy, requireAutomationAllowed }) {
+export function createRelayDebugger({ policy, requireAutomationAllowed, beforeAttach, afterDetach,
+  reloadRecovery = RELOAD_RECOVERY }) {
+  const recovery = { ...RELOAD_RECOVERY, ...reloadRecovery };
+  // Tab id -> the issued reload's bounded load wait. It outlives the acquisition
+  // that issued it, so a successor waits for that load instead of reloading again.
+  const reloads = new Map();
+
+  function reloadTab(tabId) {
+    const inFlight = reloads.get(tabId);
+    if (inFlight) {
+      return inFlight;
+    }
+    // Resolves true once the reload was seen to finish loading; false means it
+    // did not within the bound (e.g. the page's "Reload site?" prompt is still
+    // waiting: the tab can already read "loading" while it does).
+    const loaded = (async () => {
+      let loading = false;
+      let complete = false;
+      const observe = (updatedId, change) => {
+        if (updatedId !== tabId) return;
+        if (change.status === "loading") loading = true;
+        if (change.status === "complete" && loading) complete = true;
+      };
+      chrome.tabs.onUpdated.addListener(observe);
+      try {
+        // Monotonic: a wall-clock adjustment must not stretch the bounded wait.
+        // Without an observed "loading" the deadline is the fallback.
+        const deadline = performance.now() + recovery.completeTimeoutMs;
+        const reloading = chrome.tabs.reload(tabId);
+        reloading.catch(() => {});
+        await Promise.race([reloading, sleep(recovery.completeTimeoutMs)]);
+        while (!complete && performance.now() < deadline) {
+          await sleep(Math.min(recovery.pollMs, Math.max(0, deadline - performance.now())));
+          const remaining = deadline - performance.now();
+          if (complete || remaining <= 0) break;
+          // Snapshots back the events: either can be the first to show a state.
+          const lookup = chrome.tabs.get(tabId);
+          lookup.catch(() => {});
+          const tab = await Promise.race([lookup, sleep(remaining)]);
+          if (tab?.status === "loading") loading = true;
+          if (tab?.status === "complete" && loading) complete = true;
+        }
+      } finally {
+        chrome.tabs.onUpdated.removeListener(observe);
+      }
+      return complete;
+    })();
+    reloads.set(tabId, loaded);
+    void loaded
+      .finally(() => {
+        if (reloads.get(tabId) === loaded) reloads.delete(tabId);
+      })
+      .catch(() => {});
+    return loaded;
+  }
   function throwCleanupErrors(errors) {
     if (errors.length) {
       throw new AggregateError(
@@ -63,6 +126,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         }
       }
       record.closed = true;
+      await afterDetach?.(record.tabId);
       forget(record);
     });
     record.cleaning = cleaning;
@@ -115,8 +179,79 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         }
       };
     }
-    async function attach(tabId, assertCallerCurrent, creationEpoch) {
-      const epoch = creationEpoch ?? policy.capture(tabId);
+    // One recovery per acquisition: reload (or join a reload already in flight
+    // for this tab), wait for the load, retry twice at most. Only this tab's
+    // current, live-revalidated acquisition reloads; it never loops.
+    async function attachNative(tabId, record, assertCallerCurrent, assertAcquisition, currentEpoch, setEpoch,
+      recover) {
+      try {
+        await chrome.debugger.attach({ tabId }, "1.3");
+        return;
+      } catch (error) {
+        if (!recover || !isForeignFrameError(error)) {
+          throw error;
+        }
+      }
+      const attempted = currentEpoch();
+      // Revalidate the live tab first: a revocation the native callback overtook
+      // must stop the reload, not just the retry.
+      await policy.requireTab(tabId, attempted);
+      assertAcquisition();
+      // The reload retires the document revision this epoch was captured
+      // under; access itself (including its proven group) must stay unchanged.
+      const renew = () => {
+        assertCurrent();
+        assertCallerCurrent();
+        if (record.retired || attachments.get(tabId) !== record) {
+          throw new Error("Debugger attachment retired");
+        }
+        const next = policy.renewDocumentEpoch(tabId, attempted);
+        if (!next) {
+          throw new Error(`tab ${tabId} access was revoked`);
+        }
+        return next;
+      };
+      const loaded = reloadTab(tabId);
+      for (;;) {
+        const settled = await Promise.race([
+          loaded.then(() => true, () => true),
+          sleep(recovery.pollMs).then(() => false),
+        ]);
+        renew();
+        if (settled) break;
+      }
+      const reloaded = await loaded;
+      // One document epoch for the reloaded page: a navigation after it, even
+      // during the retry delay, revokes this acquisition instead of following it.
+      setEpoch(renew());
+      await policy.requireTab(tabId, currentEpoch());
+      let lastError;
+      for (let retry = 0; retry < 2; retry++) {
+        if (retry > 0) await sleep(recovery.retryDelayMs);
+        renew();
+        assertAcquisition();
+        try {
+          await chrome.debugger.attach({ tabId }, "1.3");
+          return;
+        } catch (error) {
+          if (!isForeignFrameError(error)) {
+            throw error;
+          }
+          lastError = error;
+        }
+      }
+      // Without a debugger the page's leave prompt cannot be answered here.
+      throw new Error(
+        reloaded
+          ? "Tab blocked by another extension's frame (e.g. a password manager); reload did not clear it"
+          : "Tab blocked by another extension's frame (e.g. a password manager); its reload did not finish, " +
+            "the page may be asking to confirm leaving",
+        { cause: lastError },
+      );
+    }
+    // recover: false skips the reload recovery (a close does not reload first).
+    async function attach(tabId, assertCallerCurrent, creationEpoch, admitNative = () => {}, { recover = true } = {}) {
+      let epoch = creationEpoch ?? policy.capture(tabId);
       const assertAccess = () => {
         assertCurrent();
         assertCallerCurrent();
@@ -168,7 +303,13 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         assertAcquisition();
         await policy.requireTab(tabId, epoch);
         assertAcquisition();
-        await chrome.debugger.attach({ tabId }, "1.3");
+        await beforeAttach?.(tabId);
+        record.prepared = true;
+        assertAcquisition();
+        admitNative();
+        await attachNative(tabId, record, assertCallerCurrent, assertAcquisition, () => epoch, (next) => {
+          epoch = next;
+        }, recover);
         // Mint only on native success. Identity discovery is cleanup authority
         // even when access/socket closure overtakes the native callback.
         record.native = {};
@@ -199,6 +340,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
             );
           }
         } else {
+          if (record.prepared) await afterDetach?.(tabId);
           forget(record);
         }
         throw error;

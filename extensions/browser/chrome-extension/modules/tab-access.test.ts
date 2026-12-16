@@ -15,13 +15,21 @@ const expectRestricted = (snapshot: BrowserTabSnapshot, fileAccessAllowed = true
 function createHarness({
   tabs = [makeTab()],
   denied = [],
+  allowIncognito = false,
+  incognitoPermission,
 }: {
   tabs?: Array<BrowserTabSnapshot & { id: number }>;
   denied?: unknown[];
+  allowIncognito?: boolean;
+  incognitoPermission?: boolean | "error";
 } = {}) {
   const session = storageArea({ deniedTabIdsV1: denied });
   const current = new Map(tabs.map((tab) => [tab.id, tab]));
   const chromeApi = {
+    extension: { isAllowedIncognitoAccess: vi.fn(async () => {
+      if (incognitoPermission === "error") throw new Error("Chrome unavailable");
+      return incognitoPermission;
+    }) },
     storage: { session },
     tabGroups: {
       get: vi.fn(async (groupId: number) => ({
@@ -41,7 +49,7 @@ function createHarness({
     },
   };
   vi.stubGlobal("chrome", chromeApi);
-  const policy = createTabAccessPolicy({});
+  const policy = createTabAccessPolicy({ allowIncognito });
   return { chromeApi, current, policy, session };
 }
 
@@ -99,6 +107,38 @@ describe("tab eligibility", () => {
 });
 
 describe("tab access policy", () => {
+  it.each([false, undefined, "error", true] as const)(
+    "respects Chrome incognito permission %s in Hub mode",
+    async (incognitoPermission) => {
+      const h = await initialized({
+        allowIncognito: true, incognitoPermission,
+        tabs: [makeTab(), { ...makeTab(), id: 2, incognito: true }],
+      }, "all");
+      const ids = (await h.policy.listAccessibleTabs()).map((tab) => tab.id);
+      expect(ids).toEqual(incognitoPermission === true ? [1, 2] : [1]);
+      if (incognitoPermission === true) {
+        await expect(h.policy.requireTab(2)).resolves.toMatchObject({ id: 2, incognito: true });
+        await h.policy.pause(2);
+        await expect(h.policy.requireTab(2)).rejects.toThrow("paused");
+      } else {
+        await expect(h.policy.requireTab(2)).rejects.toThrow("incognito");
+      }
+    },
+  );
+
+  it("keeps local mode unchanged even when Chrome permits incognito", async () => {
+    const h = await initialized({ incognitoPermission: true,
+      tabs: [{ ...makeTab(), incognito: true }],
+    }, "all");
+    expect(await h.policy.listAccessibleTabs()).toEqual([]);
+  });
+
+  it("admits ordinary Hub websites without a separate origin exclusion", async () => {
+    const h=await initialized({allowIncognito:true,incognitoPermission:true,
+      tabs:[{...makeTab(),url:"https://hub.example/api/browser/manage",incognito:true}]},"all");
+    await expect(h.policy.requireTab(1)).resolves.toMatchObject({url:"https://hub.example/api/browser/manage"});
+  });
+
   it("withholds discarded tabs until Chrome reloads them", async () => {
     const h = createHarness({
       tabs: [

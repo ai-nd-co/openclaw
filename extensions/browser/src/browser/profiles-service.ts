@@ -20,6 +20,7 @@ import {
   parseHttpUrl,
   resolveBrowserConfig,
   resolveProfile,
+  type ResolvedBrowserProfile,
 } from "./config.js";
 import {
   BrowserConflictError,
@@ -49,11 +50,12 @@ type CreateProfileParams = {
   color?: string;
   cdpUrl?: string;
   userDataDir?: string;
-  driver?: "openclaw" | "existing-session";
+  driver?: "openclaw" | "existing-session" | "hub";
+  hub?: Pick<NonNullable<ResolvedBrowserProfile["hub"]>, "connection" | "browserId" | "agent">;
 };
 
 type CreateProfileResult = BrowserCreateProfileResult & {
-  transport: "cdp" | "chrome-mcp";
+  transport: "cdp" | "chrome-mcp" | "extension";
 };
 
 export function createBrowserProfilesService(ctx: BrowserRouteContext) {
@@ -62,7 +64,7 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
     const rawCdpUrl = normalizeOptionalString(params.cdpUrl);
     const rawUserDataDir = normalizeOptionalString(params.userDataDir);
     const normalizedUserDataDir = rawUserDataDir ? resolveUserPath(rawUserDataDir) : undefined;
-    const driver = params.driver === "existing-session" ? "existing-session" : undefined;
+    const driver = params.driver === "existing-session" || params.driver === "hub" ? params.driver : undefined;
 
     if (!isValidProfileName(name)) {
       throw new BrowserValidationError(
@@ -90,6 +92,12 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
       );
     }
 
+    if (driver === "hub") {
+      if (rawCdpUrl || normalizedUserDataDir || !params.hub) throw new BrowserValidationError("Hub profiles require hub settings and cannot use a CDP URL or local user data directory");
+      try { resolveProfile({ ...state.resolved, profiles: { [name]: { driver: "hub", hub: params.hub } } }, name); }
+      catch (error) { throw new BrowserValidationError(formatErrorMessage(error)); }
+    } else if (params.hub) throw new BrowserValidationError("Hub settings require driver=hub");
+
     if (rawCdpUrl) {
       let parsed: ReturnType<typeof parseHttpUrl>;
       try {
@@ -107,6 +115,7 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
       ...(parsedCdpUrl ? { parsedCdpUrl } : {}),
       ...(normalizedUserDataDir ? { userDataDir: normalizedUserDataDir } : {}),
       ...(driver ? { driver } : {}),
+      ...(params.hub ? { hub: params.hub } : {}),
     });
     if (profileConfig) {
       state.resolved.profiles[name] = profileConfig;
@@ -120,8 +129,8 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
     return {
       ok: true,
       profile: name,
-      transport: capabilities.usesChromeMcp ? "chrome-mcp" : "cdp",
-      cdpPort: capabilities.usesChromeMcp ? null : resolved.cdpPort,
+      transport: resolved.driver === "hub" ? "extension" : capabilities.usesChromeMcp ? "chrome-mcp" : "cdp",
+      cdpPort: capabilities.usesChromeMcp || resolved.driver === "hub" ? null : resolved.cdpPort,
       cdpUrl: resolved.cdpUrl ? (redactCdpUrl(resolved.cdpUrl) ?? null) : null,
       userDataDir: resolved.userDataDir ?? null,
       color: resolved.color,
@@ -251,7 +260,7 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
         runtime,
         reason: "profile deletion requested",
         terminal: "deleted",
-        closeRelay: resolved.driver === "extension",
+        closeRelay: resolved.driver === "extension" || resolved.driver === "hub",
         managedChrome: "release-profile-data",
         afterCleanup: persistDelete,
         rollbackTerminalOnFailure: true,

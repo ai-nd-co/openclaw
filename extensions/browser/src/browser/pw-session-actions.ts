@@ -14,6 +14,10 @@ import {
   withCdpSocket,
 } from "./cdp.helpers.js";
 import { AX_REF_PATTERN, normalizeCdpWsUrl } from "./cdp.js";
+import {
+  getBorrowedRelayCdpAccess,
+} from "./extension-relay/relay-access.js";
+import { terminatePreparedExecution } from "./extension-relay/terminate-execution.js";
 import { DEFAULT_BROWSER_ACTION_TIMEOUT_MS } from "./constants.js";
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
@@ -161,6 +165,11 @@ async function tryTerminateExecutionViaCdp(opts: {
   ssrfPolicy?: SsrFPolicy;
   isCurrent: () => boolean;
 }): Promise<void> {
+  const relay = getBorrowedRelayCdpAccess(opts.cdpUrl);
+  if (relay) return await terminatePreparedExecution(relay, opts);
+  if (new URL(opts.cdpUrl).protocol === "hub+cdp:") {
+    throw new Error("Prepared Hub browser access is unavailable");
+  }
   await assertCdpEndpointAllowed(opts.cdpUrl, opts.ssrfPolicy);
   const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.ssrfPolicy);
   const cdpHttpBase = normalizeCdpHttpBaseForJsonEndpoints(opts.cdpUrl);

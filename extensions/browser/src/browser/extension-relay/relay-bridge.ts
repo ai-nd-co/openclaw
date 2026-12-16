@@ -16,6 +16,7 @@ import {
   type RelayToExtensionMessage,
 } from "./relay-protocol.js";
 import { RelaySessionOwner, type RelaySessionClient } from "./relay-session-owner.js";
+import { RelayDownloads } from "./relay-downloads.js";
 
 const log = createSubsystemLogger("browser").child("extension-relay");
 
@@ -57,6 +58,8 @@ type TabState = {
 };
 
 type CdpClientState = RelaySessionClient & {
+  downloads?: RelayDownloads;
+  downloadCaptures: Set<() => Promise<void>>;
   socket: BridgeSocket;
   autoAttach: boolean;
   /** Root auto-attach tabs this client explicitly detached while discovery stays enabled. */
@@ -85,6 +88,8 @@ function toErrorPayload(
  * any number of CDP clients (pw-session caches one per cdpUrl in practice).
  */
 export class ExtensionRelayBridge {
+  constructor(private readonly options: { nativeProfileOperations?: boolean; httpDownloadCapture?: boolean } = {}) {}
+
   private extension: { socket: BridgeSocket; identity: ExtensionIdentity } | null = null;
   extensionGeneration = 0;
   private readonly extensionCandidates = new Set<BridgeSocket>();
@@ -453,12 +458,12 @@ export class ExtensionRelayBridge {
     });
   }
 
-  private async withAttachedTab(
+  private async withAttachedTab<T>(
     client: CdpClientState,
     tabId: number,
-    use: (attached: { targetId: string; sessionId: string }) => void,
+    use: (attached: { targetId: string; sessionId: string }) => T | Promise<T>,
     createdTargetId?: string,
-  ): Promise<void> {
+  ): Promise<T> {
     const tab = this.tabs.get(tabId);
     const extension = this.extension;
     if (!tab) {
@@ -477,7 +482,7 @@ export class ExtensionRelayBridge {
       ) {
         throw new Error("Target claimant retired");
       }
-      return use(attached);
+      return await use(attached);
     } finally {
       tab.claimants.delete(claimant);
       void this.detachUnusedAttachments();
@@ -685,6 +690,7 @@ export class ExtensionRelayBridge {
   attachCdpClientSocket(socket: BridgeSocket): {
     onMessage: (raw: string) => void;
     onClose: () => Promise<void>;
+    armDownloadCapture: (targetId: string, signal: AbortSignal, onError?: (error: Error) => void) => Promise<() => Promise<void>>;
   } {
     const client: CdpClientState = {
       socket,
@@ -692,8 +698,46 @@ export class ExtensionRelayBridge {
       detachedTabs: new Set(),
       sessions: new Map(),
       creating: new Set(),
+      downloadCaptures: new Set(),
     };
     this.clients.add(client);
+    if (this.options.httpDownloadCapture) {
+      const generation = this.extensionGeneration;
+      client.downloads = new RelayDownloads(
+        (method, params) => {
+          if (this.clients.has(client) && generation === this.extensionGeneration) socket.send(JSON.stringify({ method, params }));
+        },
+        () => {
+          if (!this.clients.has(client) || !this.extension || generation !== this.extensionGeneration) throw new Error("Download client lease was retired");
+        },
+      );
+    }
+    const armDownloadCapture = async (targetId: string, signal: AbortSignal, onError?: (error: Error) => void) => {
+      signal.throwIfAborted();
+      const found = this.tabByTargetId(targetId);
+      if (!this.clients.has(client) || !client.downloads || !found) throw new Error("Exact download target is unavailable");
+      return await this.withAttachedTab(client, found.tabId, async (attached) => {
+        signal.throwIfAborted();
+        const claim = { client }; found.tab.claimants.add(claim);
+        let releaseNative: () => Promise<void>;
+        try { releaseNative = await this.sessions.armDownloadCapture(client, attached.sessionId, client.downloads!.capture, signal, onError); }
+        catch (error) { found.tab.claimants.delete(claim); throw error; }
+        let releasing: Promise<void> | undefined;
+        const release = () => releasing ??= (async () => {
+          try { await releaseNative(); }
+          finally {
+            client.downloadCaptures.delete(release); found.tab.claimants.delete(claim);
+            signal.removeEventListener("abort", abort);
+            await this.detachUnusedAttachments();
+          }
+        })();
+        const abort = () => { void release().catch((error) => log.warn(`Download cleanup incomplete: ${String(error)}`)); };
+        client.downloadCaptures.add(release);
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) { await release(); signal.throwIfAborted(); }
+        return release;
+      });
+    };
     const onMessage = (raw: string) => {
       if (!this.clients.has(client)) {
         return;
@@ -740,9 +784,9 @@ export class ExtensionRelayBridge {
       }
       // A socket can close before an earlier acquisition returns its native identity.
       // Its acknowledgement includes the eventual detach, not only today's sessions.
-      await Promise.all([cleanup, ...acquisitions, this.detachUnusedAttachments()]);
+      await Promise.all([cleanup, ...acquisitions, ...[...client.downloadCaptures].map((release) => release()), client.downloads?.dispose(), this.detachUnusedAttachments()]);
     };
-    return { onMessage, onClose };
+    return { onMessage, onClose, armDownloadCapture };
   }
 
   /**
@@ -1023,6 +1067,34 @@ export class ExtensionRelayBridge {
     request: CdpRequest,
   ): Promise<void> {
     switch (request.method) {
+      case "Storage.getCookies":
+      case "Storage.setCookies":
+      case "Storage.clearCookies":
+      case "Browser.setPermission":
+      case "Browser.resetPermissions": {
+        if (!this.options.nativeProfileOperations) {
+          this.respondError(client, request, `'${request.method}' wasn't found`, -32601);
+          return;
+        }
+        const params = request.params ?? {};
+        if (params.browserContextId !== undefined && params.browserContextId !== BROWSER_CONTEXT_ID) {
+          this.respondError(client, request, "Only the existing default browser profile is available.", -32602);
+          return;
+        }
+        const candidate = [...this.tabs].find(([, tab]) =>
+          isSelectableCdpBrowserTarget({ type: "page", url: tab.info.url }),
+        );
+        if (!candidate) {
+          this.respondError(client, request, "An accessible ordinary page is required for this profile operation.");
+          return;
+        }
+        const { browserContextId: _context, ...nativeParams } = params;
+        const result = await this.withAttachedTab(client, candidate[0], () => this.callExtension({
+          type: "cdp", tabId: candidate[0], method: request.method, params: nativeParams,
+        }));
+        this.respond(client, request, result);
+        return;
+      }
       case "Browser.getVersion": {
         const identity = this.extension?.identity;
         this.respond(client, request, {
@@ -1042,7 +1114,22 @@ export class ExtensionRelayBridge {
       }
       // Browser-level knobs chrome.debugger cannot reach; acknowledging keeps
       // Playwright's default-context bootstrap happy with browser defaults.
-      case "Browser.setDownloadBehavior":
+      case "Browser.setDownloadBehavior": {
+        if (client.downloads) {
+          const params = request.params ?? {};
+          if (params.browserContextId !== undefined && params.browserContextId !== BROWSER_CONTEXT_ID) throw new Error("Only the default download context is available");
+          const { browserContextId: _context, ...settings } = params;
+          client.downloads.configure(settings);
+        }
+        this.respond(client, request, {});
+        return;
+      }
+      case "Browser.cancelDownload": {
+        if (!client.downloads || typeof request.params?.guid !== "string") throw new Error("Unknown owned download");
+        await client.downloads.cancel(request.params.guid);
+        this.respond(client, request, {});
+        return;
+      }
       case "Target.setDiscoverTargets": {
         this.respond(client, request, {});
         return;

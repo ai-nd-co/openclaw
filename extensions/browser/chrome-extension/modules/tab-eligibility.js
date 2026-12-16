@@ -23,14 +23,14 @@ function ordinaryDocumentUrl(rawUrl, fileAccessAllowed) {
 }
 
 /** Pure owner of the ordinary-document eligibility boundary. */
-export function tabEligibility(tab, { fileAccessAllowed = true, controlledBlank = false } = {}) {
+export function tabEligibility(tab, { fileAccessAllowed = true, controlledBlank = false, incognitoAccessAllowed = false } = {}) {
   const urls = [tab?.url, tab?.pendingUrl].filter(
     (url) => typeof url === "string" && url.length > 0,
   );
   if (!tab || !isValidTabId(tab.id) || urls.length === 0) {
     return { eligible: false, reason: "missing" };
   }
-  if (tab.incognito === true) {
+  if (tab.incognito === true && !incognitoAccessAllowed) {
     return { eligible: false, reason: "incognito" };
   }
   // Chrome accepts a debugger attachment to a discarded tab but never answers

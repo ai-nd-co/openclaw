@@ -278,7 +278,7 @@ export function createBrowserRouteContext(opts: ContextOptions): BrowserRouteCon
                     ? 200
                     : current.resolved.remoteCdpTimeoutMs;
                   activeRunning =
-                    capabilities.mode === "local-extension"
+                    (capabilities.mode === "local-extension" || capabilities.mode === "remote-hub")
                       ? await profileCtx.isTransportAvailable(probeTimeoutMs, signal)
                       : await isChromeReachable(
                           activeProfile.cdpUrl,
@@ -318,10 +318,10 @@ export function createBrowserRouteContext(opts: ContextOptions): BrowserRouteCon
         name,
         transport: capabilities.usesChromeMcp
           ? "chrome-mcp"
-          : capabilities.mode === "local-extension"
+          : (capabilities.mode === "local-extension" || capabilities.mode === "remote-hub")
             ? "extension"
             : "cdp",
-        cdpPort: capabilities.usesChromeMcp ? null : statusProfile.cdpPort,
+        cdpPort: capabilities.usesChromeMcp || statusProfile.driver === "hub" ? null : statusProfile.cdpPort,
         cdpUrl: statusProfile.cdpUrl ? (redactCdpUrl(statusProfile.cdpUrl) ?? null) : null,
         color: statusProfile.color,
         driver: statusProfile.driver,

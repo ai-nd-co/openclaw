@@ -29,6 +29,7 @@ describe("pw-tools-core", () => {
     const captured = createDeferred<typeof result>();
     harness.setPwToolsCoreDownloadCapture({
       armed: true,
+      ready: Promise.resolve(),
       promise: captured.promise,
       cancel: vi.fn(),
     });

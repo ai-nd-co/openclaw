@@ -69,6 +69,7 @@ export function resolveCdpReachabilityPolicy(
   profile: ResolvedBrowserProfile,
   ssrfPolicy?: SsrFPolicy,
 ): SsrFPolicy | undefined {
+  if (profile.driver === "hub") return ssrfPolicy;
   const capabilities = getBrowserProfileCapabilities(profile);
   // The browser SSRF policy protects page/network navigation, not OpenClaw's
   // own local CDP control plane. Explicit local loopback CDP profiles should

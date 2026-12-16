@@ -2,6 +2,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { BrowserContextOptions, CDPSession, Page } from "playwright-core";
+import { getBorrowedRelayCdpAccess } from "./extension-relay/relay-access.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
 import type { PageState } from "./pw-session-contracts.js";
 import { ensurePageState, getPageForTargetId } from "./pw-session.js";
@@ -169,13 +170,22 @@ export async function setGeolocationViaPlaywright(
 ): Promise<void> {
   const page = await getPageForTargetId(opts);
   const context = page.context();
+  const prepared = getBorrowedRelayCdpAccess(opts.cdpUrl);
+  const hub = prepared?.ownership === "hub";
+  if (new URL(opts.cdpUrl).protocol === "hub+cdp:" && !hub) {
+    throw new Error("Prepared Hub browser access is unavailable");
+  }
   if (opts.assertCurrent) {
     await assertInteractionCurrent(opts);
   }
   if (opts.clear) {
     await context.setGeolocation(null);
     // Finish clearing prior permissions even if the admitted reset's caller retires.
-    await context.clearPermissions().catch(() => {});
+    if (hub) {
+      await context.clearPermissions();
+    } else {
+      await context.clearPermissions().catch(() => {});
+    }
     return;
   }
   if (typeof opts.latitude !== "number" || typeof opts.longitude !== "number") {
@@ -199,7 +209,27 @@ export async function setGeolocationViaPlaywright(
     if (opts.assertCurrent) {
       await assertInteractionCurrent(opts);
     }
-    await context.grantPermissions(["geolocation"], { origin }).catch(() => {});
+    if (hub) {
+      const browser = context.browser();
+      if (!browser) {
+        throw new Error("Hub browser permission session is unavailable");
+      }
+      const permissionOrigin = new URL(origin).origin;
+      const session = await browser.newBrowserCDPSession();
+      try {
+        await assertInteractionCurrent(opts);
+        prepared.client.assertCurrent();
+        await session.send("Browser.setPermission", {
+          permission: { name: "geolocation" },
+          setting: "granted",
+          origin: permissionOrigin,
+        });
+      } finally {
+        void session.detach().catch(() => {});
+      }
+    } else {
+      await context.grantPermissions(["geolocation"], { origin }).catch(() => {});
+    }
   }
 }
 

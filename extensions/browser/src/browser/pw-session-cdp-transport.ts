@@ -8,6 +8,7 @@ import { isWebSocketUrl, openCdpWebSocket } from "./cdp.helpers.js";
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
+import { registerPreparedDownloadTransport, type PreparedDownloadTransport } from "./pw-download-transport.js";
 type CdpSocketLookup = typeof dnsLookupCb;
 // Playwright allocates positive command IDs and reserves -9999 for Browser.close.
 // Keep transport-owned replies below that range so Playwright never consumes them.
@@ -321,6 +322,9 @@ export async function connectOverCdpTransport(
     const browser = await getPlaywrightCore().chromium.connectOverCDP(transport, {
       timeout: opts.timeout,
     });
+    if ("armDownloadCapture" in wire && typeof wire.armDownloadCapture === "function") {
+      registerPreparedDownloadTransport(browser, wire as ConnectOverCDPTransport & PreparedDownloadTransport);
+    }
     // Target-command state diagnoses only the cold attach. Stop retaining
     // traffic once Playwright owns a usable browser for the cached session.
     trackInitializationCommands = false;

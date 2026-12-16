@@ -64,6 +64,7 @@ const cleanupDialogAbort = vi.fn();
 vi.mock("./pw-session.js", () => ({
   ...session,
   beginActionDownloadCaptureOnPage: vi.fn(() => ({
+    ready: Promise.resolve(),
     drain: drainDownloads,
     dispose: disposeDownloads,
   })),

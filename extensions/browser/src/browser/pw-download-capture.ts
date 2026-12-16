@@ -1,3 +1,4 @@
+import { armPreparedDownloadTransport } from "./pw-download-transport.js";
 import crypto from "node:crypto";
 import path from "node:path";
 import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
@@ -82,6 +83,7 @@ export function createDownloadCaptureForPage(
   opts: BrowserDownloadCaptureOptions = {},
 ): {
   armed: boolean;
+  ready: Promise<void>;
   promise: Promise<BrowserDownloadResult>;
   cancel: () => void;
 } {
@@ -90,6 +92,7 @@ export function createDownloadCaptureForPage(
   if (opts.mode !== "explicit" && state.downloadWaiterDepth > 0) {
     return {
       armed: false,
+      ready: Promise.resolve(),
       promise: new Promise<BrowserDownloadResult>(() => {}),
       cancel: () => {},
     };
@@ -102,6 +105,8 @@ export function createDownloadCaptureForPage(
   let handler: ((download: Download) => void) | undefined;
   let activeDownload: Download | undefined;
   let abort = () => {};
+  let releaseTransport: (() => Promise<void>) | undefined;
+  let rejectCapture: (reason: Error) => void = () => {};
 
   const releaseWaiter = () => {
     if (handler) {
@@ -121,10 +126,12 @@ export function createDownloadCaptureForPage(
     releaseWaiter();
     retireDeadline();
     opts.signal?.removeEventListener("abort", abort);
+    void releaseTransport?.().catch(() => {});
+    releaseTransport = undefined;
   };
 
   const promise = new Promise<BrowserDownloadResult>((resolve, reject) => {
-    const rejectCapture = (reason: Error) => {
+    rejectCapture = (reason: Error) => {
       if (done) {
         return;
       }
@@ -166,13 +173,26 @@ export function createDownloadCaptureForPage(
     }
   });
 
+  // A native failure may arrive while callers still await transport admission.
+  // Keep that rejection observed without changing the promise they await next.
+  void promise.catch(() => {});
+  const ready = armPreparedDownloadTransport(page, operation.signal, (error) => rejectCapture(error)).then(async (release) => {
+    if (done) await release?.(); else releaseTransport = release;
+  }).catch((error: unknown) => {
+    const failure = operation.signal.aborted ? operation.signal.reason : error;
+    rejectCapture(failure instanceof Error ? failure : new Error(String(failure)));
+    throw failure;
+  });
+  void ready.catch(() => {});
   return {
     armed: true,
+    ready,
     promise,
     cancel: () => {
       if (done || activeDownload) {
         return;
       }
+      operation.abort(new Error("Download capture was canceled"));
       cleanup();
     },
   };

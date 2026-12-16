@@ -7,11 +7,13 @@ import type {
 export type TabAccessMode = "all" | "selected";
 
 export type CreatedTabOperation = {
+  admitNative?: () => void;
   isCurrent(): boolean;
   attachDebugger(
     tabId: number,
     assertCurrent: () => void,
     creationEpoch?: TabAccessEpoch,
+    admitNative?: () => void,
   ): Promise<{ targetId: string; assertCurrent(): void }>;
   handoff(result: { tabId: number; targetId: string }): void;
 };
@@ -36,6 +38,7 @@ export type TabAccessState = {
 };
 
 export type TabAccessPolicy = {
+  readonly fileAccessAllowed: boolean;
   initialize(initialMode?: TabAccessMode, initialEnabled?: boolean): Promise<void>;
   readonly mode: TabAccessMode;
   readonly discoveryRevision: number;
@@ -47,6 +50,7 @@ export type TabAccessPolicy = {
   endRevocation(token: symbol): void;
   capture(tabId: number, method?: string): TabAccessEpoch;
   epochIsCurrent(tabId: number, epoch: TabAccessEpoch): boolean;
+  renewDocumentEpoch(tabId: number, epoch: TabAccessEpoch): TabAccessEpoch | undefined;
   invalidateTab(tabId: number): void;
   retireTab(tabId: number): void;
   retireTabDocument(tabId: number): void;
@@ -100,4 +104,6 @@ export type TabAccessPolicy = {
 
 export function createTabAccessPolicy(options: {
   getGroupColor?(): Promise<string>;
+  groupTitle?: string;
+  allowIncognito?: boolean;
 }): TabAccessPolicy;

@@ -256,6 +256,7 @@ export function createProfileSelectionOps({
             ...(assertCurrent ? { assertCurrent } : {}),
           });
       }
+      if (profile.driver === "hub") throw new Error("Hub browser requires the original Playwright runtime");
       if (assertCurrent) {
         throw new Error("Playwright focus is unavailable for this dashboard tab");
       }

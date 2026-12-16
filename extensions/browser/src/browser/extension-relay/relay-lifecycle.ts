@@ -140,6 +140,7 @@ async function ensureDesiredRelay(params: {
       const existing = map.get(profile.name);
       if (existing) {
         const matches =
+          existing.ownership !== "hub" &&
           existing.port === profile.cdpPort &&
           existing.token === token &&
           existing.allowLegacyAuth === state.resolved.extensionRelay.allowLegacyAuth;
@@ -158,7 +159,7 @@ async function ensureDesiredRelay(params: {
           const current = applyInternalRelayToken(
             state,
             profile.name,
-            existing.ownership === "borrowed" ? null : existing.internalToken,
+            existing.ownership !== "owned" ? null : existing.internalToken,
           );
           if (current) {
             Object.assign(profile, current);
@@ -249,7 +250,7 @@ async function ensureDesiredRelay(params: {
         const currentWithInternalAuth = applyInternalRelayToken(
           state,
           profile.name,
-          handle.ownership === "borrowed" ? null : handle.internalToken,
+          handle.ownership !== "owned" ? null : handle.internalToken,
         );
         if (!currentWithInternalAuth) {
           throw new Error(`Extension relay profile "${profile.name}" disappeared during startup.`);

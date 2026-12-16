@@ -26,7 +26,7 @@ export async function captureBrowserOperationTarget(opts: {
     state.profiles.get(opts.profileName) === runtime &&
     !profileSignal.aborted;
   const reference =
-    relay.ownership === "borrowed"
+    relay.ownership !== "owned"
       ? await relay.client.capture(opts.targetId, () => {
           if (!isCurrent()) {
             throw new Error("Browser operation generation was superseded");
@@ -34,7 +34,7 @@ export async function captureBrowserOperationTarget(opts: {
         })
       : undefined;
   const resolveTarget =
-    relay.ownership === "borrowed"
+    relay.ownership !== "owned"
       ? reference?.resolve
       : relay.bridge.captureOperationTarget(opts.targetId);
   const resolve = async () => {

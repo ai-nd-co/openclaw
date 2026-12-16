@@ -24,7 +24,7 @@ import {
   connectRelayBrowser,
   closeRelayOperationConnection,
 } from "./extension-relay/owner-playwright.js";
-import { getBorrowedRelayCdpAccess } from "./extension-relay/relay-access.js";
+import { getBorrowedRelayCdpAccess, type PreparedRelayAccess } from "./extension-relay/relay-access.js";
 import { connectOverCdpTransport, UnresponsiveCdpTargetError } from "./pw-session-cdp-transport.js";
 import {
   blockedPageRefsByCdpUrl,
@@ -56,6 +56,9 @@ import {
   isHeadlessChromium,
   refuseHeadlessPasskeyDialogs,
 } from "./pw-session-webauthn.js";
+
+const preparedBrowserOwners = new WeakMap<Browser, PreparedRelayAccess>();
+const preparedConnectionOwners = new WeakMap<Promise<ConnectedBrowser>, PreparedRelayAccess>();
 
 export { pageTargetInfo } from "./pw-session-page-target.js";
 
@@ -346,7 +349,16 @@ export async function connectBrowser(
   engine?: BrowserEngineId,
 ): Promise<ConnectedBrowser> {
   const normalized = normalizeCdpUrl(cdpUrl);
-  const relay = getBorrowedRelayCdpAccess(normalized);
+  let relay: PreparedRelayAccess | undefined;
+  try {
+    relay = getBorrowedRelayCdpAccess(normalized);
+    if (!relay && normalized.startsWith("hub+cdp:")) {
+      throw new Error("Hub browser endpoint is no longer registered");
+    }
+  } catch (error) {
+    evictStalePlaywrightBrowserConnection(normalized);
+    throw error;
+  }
   if (relayReference) {
     if (!relay) {
       throw new Error("Captured relay connection is unavailable");
@@ -355,7 +367,13 @@ export async function connectBrowser(
     observeBrowser(browser);
     return { browser };
   }
-  const cached = cachedByCdpUrl.get(normalized);
+  let cached = cachedByCdpUrl.get(normalized);
+  if (cached && preparedBrowserOwners.get(cached.browser) !== relay) {
+    const prepared = preparedBrowserOwners.has(cached.browser);
+    evictStalePlaywrightBrowserConnection(normalized, cached.browser);
+    if (prepared && !relay) throw new Error("Prepared relay endpoint is no longer registered");
+    cached = undefined;
+  }
   if (cached) {
     if (engine && (cached.engine ?? "chromium") !== engine) {
       throw new Error("Browser engine changed; stop this profile before connecting again.");
@@ -364,13 +382,16 @@ export async function connectBrowser(
   }
   // Run SSRF policy check only on cache miss so transient DNS failures
   // do not break active sessions that already hold a live CDP connection.
-  const configuredPin = await assertCdpEndpointAllowed(normalized, ssrfPolicy);
+  const configuredPin = relay ? undefined : await assertCdpEndpointAllowed(normalized, ssrfPolicy);
+  if (getBorrowedRelayCdpAccess(normalized) !== relay) {
+    throw new Error("Relay connection was superseded during endpoint validation");
+  }
   const connectedDuringPolicyCheck = cachedByCdpUrl.get(normalized);
   if (connectedDuringPolicyCheck) {
     return connectedDuringPolicyCheck;
   }
   const connecting = connectingByCdpUrl.get(normalized);
-  if (connecting) {
+  if (connecting && preparedConnectionOwners.get(connecting) === relay) {
     return await connecting;
   }
 
@@ -478,6 +499,16 @@ export async function connectBrowser(
           browser.off("disconnected", onDisconnected);
           throw new Error("Browser disconnected while connecting.");
         }
+        if (relay) {
+          try {
+            if (getBorrowedRelayCdpAccess(normalized) !== relay) throw new Error("Relay connection was superseded");
+          } catch (error) {
+            browser.off("disconnected", onDisconnected);
+            await browser.close();
+            throw error;
+          }
+          preparedBrowserOwners.set(browser, relay);
+        }
         const connected: ConnectedBrowser = {
           browser,
           onDisconnected,
@@ -512,6 +543,7 @@ export async function connectBrowser(
       connectingByCdpUrl.delete(normalized);
     }
   });
+  if (relay) preparedConnectionOwners.set(pending, relay);
   connectingByCdpUrl.set(normalized, pending);
 
   return await pending;

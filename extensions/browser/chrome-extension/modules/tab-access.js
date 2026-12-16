@@ -1,12 +1,12 @@
-import { ACCESS_MODE_ALL, ACCESS_MODE_SELECTED } from "./relay-core.js";
-import { addTabToOpenClawGroup, isTabSelected } from "./relay-tab-groups.js";
+import { ACCESS_MODE_ALL, ACCESS_MODE_SELECTED, OPENCLAW_TAB_GROUP_TITLE } from "./relay-core.js";
+import { addTabToOpenClawGroup, isTabSelected as isInNamedGroup } from "./relay-tab-groups.js";
 import { createSerialQueue } from "./serial-queue.js";
 import { TAB_SCOPED_COMMANDS } from "./tab-access-command-scope.js";
 import { createTabDocumentProvenance } from "./tab-document-provenance.js";
 import { effectiveTabUrl, isValidTabId, tabEligibility } from "./tab-eligibility.js";
 import { createTabGroupRevocations } from "./tab-group-revocations.js";
 
-const DENIED_TAB_IDS_KEY = "deniedTabIdsV1";
+export const DENIED_TAB_IDS_KEY = "deniedTabIdsV1";
 const TAB_ACCESS_DENIAL_MESSAGES = {
   revoked: "access was revoked",
   paused: "is paused for OpenClaw",
@@ -23,7 +23,8 @@ function initialBlankDocument(tab) {
  * Owns access mode, durable browser-session pauses, and revocation epochs.
  * Every authority-bearing caller captures an epoch and checks through here.
  */
-export function createTabAccessPolicy({ getGroupColor }) {
+export function createTabAccessPolicy({ getGroupColor, groupTitle = OPENCLAW_TAB_GROUP_TITLE,
+  allowIncognito = false, createTabSurface }) {
   const chrome = globalThis.chrome;
   const deniedTabIds = new Set();
   // Only createTab below mints these records. Group membership and Tab snapshots
@@ -33,6 +34,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
   const tabRevisions = new Map();
   const provenEpochs = new WeakMap();
   let fileAccessGranted = false;
+  let incognitoAccessGranted = false;
   let mode = ACCESS_MODE_SELECTED;
   let enabled = false;
   let transitioning = false;
@@ -42,13 +44,61 @@ export function createTabAccessPolicy({ getGroupColor }) {
   let discoveryRevision = 0;
   let initialized = null;
   const mutateStorage = createSerialQueue();
-  const addTabToGroup = (tabId, created) =>
-    addTabToOpenClawGroup(tabId, { chromeApi: chrome, getGroupColor, created });
+  const isTabSelected = (tab) => isInNamedGroup(tab, groupTitle);
+  const addTabToGroup = (tabId, created) => {
+    // Only scope explicit createProperties.windowId to Hub's non-focused custom surface
+    // so upstream default policy and direct addTabToGroup() behavior remain unchanged.
+    if (!createTabSurface || !created || created.focused) {
+      return addTabToOpenClawGroup(tabId, { chromeApi: chrome, getGroupColor, created, groupTitle });
+    }
+    const chromeApi = {
+      tabs: {
+        get: (id) => chrome.tabs.get(id),
+        group: async (options) => {
+          // Temporarily disarm created.grouping during the pre-group lookup so a user
+          // group change arriving during tabs.get is rejected by observeTabUpdate rather
+          // than accepted as the extension's own grouping mutation.
+          const wasGrouping = created.grouping;
+          created.grouping = false;
+          let current;
+          try {
+            current = await chrome.tabs.get(tabId);
+            created.assertCurrent();
+            if (current.windowId !== created.tab.windowId || current.groupId !== created.groupId) {
+              throw new Error(`tab ${tabId} changed during creation`);
+            }
+          } catch (error) {
+            created.grouping = false;
+            throw error;
+          }
+          created.grouping = wasGrouping;
+          return chrome.tabs.group(
+            options?.groupId === undefined &&
+              options?.createProperties === undefined &&
+              typeof current.windowId === "number"
+              ? { ...options, createProperties: { windowId: current.windowId } }
+              : options,
+          );
+        },
+      },
+      tabGroups: chrome.tabGroups,
+    };
+    return addTabToOpenClawGroup(tabId, { chromeApi, getGroupColor, created, groupTitle });
+  };
+  const openTabSurface =
+    createTabSurface ??
+    (({ url, background, admitNative }) => {
+      admitNative();
+      return chrome.tabs.create({ url, active: background !== true });
+    });
 
   const documents = createTabDocumentProvenance({
     access: {
       get fileAccessAllowed() {
         return fileAccessGranted;
+      },
+      get incognitoAccessAllowed() {
+        return incognitoAccessGranted;
       },
       invalidateTab,
       requireTab,
@@ -70,6 +120,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
   });
 
   const groupRevocations = createTabGroupRevocations({
+    groupTitle,
     createdTabs,
     provenEpochs,
     epochIsCurrent,
@@ -100,6 +151,15 @@ export function createTabAccessPolicy({ getGroupColor }) {
     }
   }
 
+  async function incognitoAccessAllowed() {
+    if (!allowIncognito) return false;
+    try {
+      return (await chrome.extension?.isAllowedIncognitoAccess?.()) === true;
+    } catch {
+      return false;
+    }
+  }
+
   function eligibilityForTab(tab, controlledBlank = false) {
     documents.observeTab(tab);
     const created = createdTabs.get(tab?.id);
@@ -117,6 +177,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
     }
     const options = {
       fileAccessAllowed: fileAccessGranted,
+      incognitoAccessAllowed: incognitoAccessGranted,
       controlledBlank: controlledBlank || documents.get(tab?.id)?.controlledBlank === true,
     };
     const eligibility = tabEligibility(tab, options);
@@ -200,6 +261,22 @@ export function createTabAccessPolicy({ getGroupColor }) {
     );
   }
 
+  // A reload this extension issued for a blocked attach changes the document,
+  // not tab authority. Re-admit only a proven epoch whose access is unchanged.
+  function renewDocumentEpoch(tabId, epoch) {
+    if (epoch.documentRevision === undefined) {
+      return epochIsCurrent(tabId, epoch) ? epoch : undefined;
+    }
+    if (!groupRevocations.isProvenCurrent(tabId, epoch, epochIsCurrent)) {
+      return undefined;
+    }
+    // The renewed epoch keeps the original group proof, so a revocation of
+    // that group still retires it.
+    const next = capture(tabId);
+    provenEpochs.set(next, provenEpochs.get(epoch));
+    return next;
+  }
+
   function invalidateAll() {
     documents.invalidateAll();
     revision += 1;
@@ -252,17 +329,30 @@ export function createTabAccessPolicy({ getGroupColor }) {
     return accessChanged;
   }
 
-  async function createTab(message, { isCurrent, attachDebugger, handoff }) {
+  async function createTab(message, { isCurrent, attachDebugger, handoff, admitNative = () => {} }) {
     const operationRevision = revision;
     const started = discoveryRevision;
-    if (!enabled || transitioning || !isCurrent()) {
-      throw new Error("tab creation access was revoked");
-    }
+    const assertStillCurrent = () => {
+      if (!enabled || transitioning || !isCurrent() || revision !== operationRevision) {
+        throw new Error("tab creation access was revoked");
+      }
+    };
+    assertStillCurrent();
     const pending = { started, blankRevisions: new Map(), changedDocuments: new Set() };
     pendingCreations.add(pending);
     let tab;
     try {
-      tab = await chrome.tabs.create({ url: message.url, active: message.background !== true });
+      const admitCreate = () => {
+        assertStillCurrent();
+        admitNative();
+      };
+      tab = await openTabSurface({
+        url: message.url,
+        background: message.background === true,
+        focus: message.focus === true,
+        assertCurrent: assertStillCurrent,
+        admitNative: admitCreate,
+      });
     } finally {
       pendingCreations.delete(pending);
     }
@@ -276,6 +366,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
       ),
       isCurrent,
       initialBlank: message.url === "about:blank" && initialBlankDocument(tab),
+      focused: message.focus === true,
       handedOff: false,
       groupId: tab.groupId,
       grouping: false,
@@ -374,14 +465,18 @@ export function createTabAccessPolicy({ getGroupColor }) {
     mode = initialMode === ACCESS_MODE_ALL ? ACCESS_MODE_ALL : ACCESS_MODE_SELECTED;
     enabled = initialEnabled;
     initialized = (async () => {
-      const [stored, tabs, allowFiles] = await Promise.all([
+      const [stored, tabs, allowFiles, allowPrivateTabs] = await Promise.all([
         chrome.storage.session.get([DENIED_TAB_IDS_KEY]),
         chrome.tabs.query({}),
         fileAccessAllowed(),
+        incognitoAccessAllowed(),
       ]);
       // Chrome reloads the extension and closes its debugger sessions when this
       // permission changes (Chromium extension_util.cc: SetAllowFileAccess).
       fileAccessGranted = allowFiles;
+      // Chrome reloads the extension when its incognito permission changes.
+      // One spanning worker retains the same pairing and owns both tab sets.
+      incognitoAccessGranted = allowPrivateTabs;
       const existingIds = new Set(tabs.map((tab) => tab.id).filter(isValidTabId));
       const raw = stored[DENIED_TAB_IDS_KEY];
       if (Array.isArray(raw)) {
@@ -439,6 +534,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
     const token = Symbol("tab-access-revocation");
     revocationBarriers.set(token, {
       tabId,
+      since: Date.now(),
       controlledBlank: documents.get(tabId)?.controlledBlank === true,
     });
     invalidateTab(tabId);
@@ -463,7 +559,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
       !attachedEpoch &&
       tab?.id === tabId &&
       initialBlankDocument(tab) &&
-      !tab.incognito &&
+      (!tab.incognito || incognitoAccessGranted) &&
       (!tab.pendingUrl || tab.pendingUrl === "about:blank")
         ? [...pendingCreations].filter(
             (pending) =>
@@ -715,6 +811,9 @@ export function createTabAccessPolicy({ getGroupColor }) {
 
   return {
     initialize,
+    get fileAccessAllowed() {
+      return fileAccessGranted;
+    },
     get mode() {
       return mode;
     },
@@ -729,6 +828,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
     endRevocation,
     capture,
     epochIsCurrent,
+    renewDocumentEpoch,
     invalidateTab,
     retireTab,
     retireTabDocument: documents.retireAttachment,
@@ -750,5 +850,24 @@ export function createTabAccessPolicy({ getGroupColor }) {
     replaceTab,
     clearDenied,
     isDenied: (tabId) => deniedTabIds.has(tabId),
+    // Hub self-update: the pauses to carry through an extension reload, and whether a
+    // user revocation is still settling (its durable pause would land after the reload).
+    deniedTabIds: () => persistedIds(),
+    // Re-applies carried pauses by tab identity (whatever the tab now shows); throws
+    // when they could not be saved, with the in-memory denial already in place.
+    async restoreDenied(ids) {
+      const tabs = await chrome.tabs.query({});
+      const existing = new Set(tabs.map((tab) => tab.id).filter(isValidTabId));
+      for (const tabId of ids) {
+        if (isValidTabId(tabId) && existing.has(tabId) && !deniedTabIds.has(tabId)) {
+          invalidateTab(tabId);
+          deniedTabIds.add(tabId);
+        }
+      }
+      await persistDeniedIds();
+    },
+    hasPendingRevocations: () => revocationBarriers.size > 0,
+    // Diagnostics only: which tabs are still settling, and since when (Date.now()).
+    pendingRevocations: () => [...revocationBarriers.values()].map(({ tabId, since }) => ({ tabId, since })),
   };
 }

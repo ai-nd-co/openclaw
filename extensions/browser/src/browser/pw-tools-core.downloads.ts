@@ -337,6 +337,7 @@ export async function waitForDownloadViaPlaywright(
       signal,
       ...navigationPolicy,
     });
+    await capture.ready;
     return await capture.promise;
   };
   if (!hasInteractionNavigationPolicy(navigationPolicy)) {
@@ -394,6 +395,7 @@ export async function downloadViaPlaywright(
   });
   void capture.promise.catch(() => {});
   try {
+    await capture.ready;
     const locator = refLocator(page, ref);
     await runCancellablePageInteraction(
       page,
@@ -500,6 +502,7 @@ export async function downloadCurrentDocumentViaPlaywright(
     });
     void capture.promise.catch(() => {});
     try {
+      await capture.ready;
       assertCurrentDocument();
       const trigger = page.evaluate(
         ({ expectedUrl: documentUrl, deadline }) => {

@@ -5,6 +5,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { assertCdpEndpointAllowed } from "./cdp.helpers.js";
 import {
   getOwnBrowserProfile,
+  type ResolvedBrowserProfile,
   resolveBrowserConfig,
   type ResolvedBrowserConfig,
 } from "./config.js";
@@ -42,7 +43,8 @@ export async function createBrowserProfileConfig(params: {
   resolved: ResolvedBrowserConfig;
   parsedCdpUrl?: string;
   userDataDir?: string;
-  driver?: "openclaw" | "existing-session";
+  driver?: "openclaw" | "existing-session" | "hub";
+  hub?: Pick<NonNullable<ResolvedBrowserProfile["hub"]>, "connection" | "browserId" | "agent">;
 }): Promise<BrowserProfileConfig | undefined> {
   const mutation = await mutateConfigFile<BrowserProfileConfig>({
     afterWrite: { mode: "auto" },
@@ -67,7 +69,9 @@ export async function createBrowserProfileConfig(params: {
       }
 
       let nextProfileConfig: BrowserProfileConfig;
-      if (params.parsedCdpUrl) {
+      if (params.driver === "hub" && params.hub) {
+        nextProfileConfig = { driver: "hub", hub: params.hub, attachOnly: true };
+      } else if (params.parsedCdpUrl) {
         try {
           await assertCdpEndpointAllowed(params.parsedCdpUrl, latestResolved.ssrfPolicy);
         } catch (err) {

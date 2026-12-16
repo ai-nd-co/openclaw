@@ -280,6 +280,7 @@ function formatBrowserConnectionSummary(
       ? `transport: chrome-mcp, userDataDir: ${userDataDir}`
       : "transport: chrome-mcp";
   }
+  if (params.driver === "hub") return "transport: extension, driver: hub (authenticated remote browser)";
   if (params.transport === "extension" || params.driver === "extension") {
     return `transport: extension, relayPort: ${params.cdpPort ?? "(unset)"}`;
   }
@@ -619,7 +620,10 @@ export function registerBrowserManageCommands(
     .option("--color <hex>", "Profile color (hex format, e.g. #0066CC)")
     .option("--cdp-url <url>", "DevTools endpoint URL (http/https/ws/wss)")
     .option("--user-data-dir <path>", "User data dir for existing-session Chromium attach")
-    .option("--driver <driver>", "Profile driver (openclaw|existing-session). Default: openclaw")
+    .option("--driver <driver>", "Profile driver (openclaw|existing-session|hub). Default: openclaw")
+    .option("--hub-connection <name>", "Owner-configured Hub connection name")
+    .option("--hub-browser-id <id>", "Approved Hub browser installation ID")
+    .option("--hub-agent <name>", "Exact approved Hub agent name")
     .action(
       async (
         opts: {
@@ -628,6 +632,7 @@ export function registerBrowserManageCommands(
           cdpUrl?: string;
           userDataDir?: string;
           driver?: string;
+          hubConnection?: string; hubBrowserId?: string; hubAgent?: string;
         },
         cmd,
       ) => {
@@ -636,9 +641,10 @@ export function registerBrowserManageCommands(
           if (
             opts.driver !== undefined &&
             opts.driver !== "openclaw" &&
-            opts.driver !== "existing-session"
+            opts.driver !== "existing-session" &&
+            opts.driver !== "hub"
           ) {
-            throw new Error("--driver must be openclaw or existing-session");
+            throw new Error("--driver must be openclaw, existing-session, or hub");
           }
           const result = await callBrowserRequest<BrowserCreateProfileResult>(parent, {
             method: "POST",
@@ -648,7 +654,9 @@ export function registerBrowserManageCommands(
               color: opts.color,
               cdpUrl: opts.cdpUrl,
               userDataDir: opts.userDataDir,
-              driver: opts.driver === "existing-session" ? "existing-session" : undefined,
+              driver: opts.driver === "hub" ? "hub" : opts.driver === "existing-session" ? "existing-session" : undefined,
+              hubConnection: opts.hubConnection, hubBrowserId: opts.hubBrowserId,
+              hubAgent: opts.hubAgent,
             },
           });
           if (printJsonResult(parent, result)) {

@@ -169,6 +169,7 @@ export async function executeActViaPlaywright(
   // Any DOM action can synchronously trigger a download. Capturing all actions
   // keeps reporting and final-URL policy aligned with the actual file write.
   const downloadCapture = beginActionDownloadCaptureOnPage(page, {
+    signal: opts.signal,
     beforeSave: async (download) => {
       if (!download.url) {
         throw new Error("Action download URL is unavailable");
@@ -203,6 +204,7 @@ export async function executeActViaPlaywright(
     assertCurrent: opts.assertCurrent,
   };
   try {
+    await downloadCapture.ready;
     if (opts.action.kind === "batch") {
       const batch = await batchViaPlaywright({
         ...execution,

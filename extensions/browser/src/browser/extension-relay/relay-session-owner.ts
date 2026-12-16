@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import type { RelayDownloadObserver } from "./relay-downloads.js";
 import { RelayFetch } from "./relay-fetch.js";
 import { RelayRuntime } from "./relay-runtime.js";
 import { RelayTarget } from "./relay-target.js";
@@ -53,6 +54,7 @@ const SESSION_RETIREMENT_MS = 1_000;
 export class RelaySessionOwner {
   private readonly physical = new Map<string, PhysicalSession>();
   private nextAlias = 1;
+  private readonly downloadArms = new Map<RelaySessionClient, Set<{ rootSessionId: string; release: () => Promise<void> }>>();
 
   constructor(
     private readonly clients: ReadonlySet<RelaySessionClient>,
@@ -128,6 +130,7 @@ export class RelaySessionOwner {
       }
       return result;
     } catch (error) {
+      if (domain === "fetch") physical.fetch.notifyDownloadFailure(error);
       if (domain && !physical.active.signal.aborted) {
         // Only an actual sender failure retires the scope. Local ownership/stage
         // rejections never pass here and cannot evict another logical user.
@@ -451,10 +454,57 @@ export class RelaySessionOwner {
   }
 
   hasRootSessions(id: string): boolean {
-    return (this.physical.get(id)?.subscribers.size ?? 0) > 0;
+    return (this.physical.get(id)?.subscribers.size ?? 0) > 0 ||
+      [...this.downloadArms.values()].some((arms) => [...arms].some((arm) => arm.rootSessionId === id));
   }
 
-  close(client: RelaySessionClient): Promise<void> {
+  async armDownloadCapture(
+    client: RelaySessionClient,
+    rootSessionId: string,
+    observer: RelayDownloadObserver,
+    signal: AbortSignal,
+    onError?: (error: Error) => void,
+  ): Promise<() => Promise<void>> {
+    signal.throwIfAborted();
+    const physical = this.physical.get(rootSessionId);
+    if (!physical || physical.parent || physical.active.signal.aborted || !this.clients.has(client)) throw new Error("Download target attachment is unavailable");
+    const arms = this.downloadArms.get(client) ?? new Set<{ rootSessionId: string; release: () => Promise<void> }>();
+    this.downloadArms.set(client, arms);
+    let admission: Promise<() => Promise<void>>;
+    let released: Promise<void> | undefined;
+    const release = () => released ??= (async () => {
+      signal.removeEventListener("abort", abort);
+      physical.active.signal.removeEventListener("abort", abort);
+      try {
+        const releaseFetch = await admission;
+        await releaseFetch();
+      } finally {
+        // A retiring logical client must not abort this acquisition's own
+        // native disable/stream cleanup. Unpin only after that work settles.
+        arms.delete(arm);
+        if (!arms.size) this.downloadArms.delete(client);
+        if (this.physical.get(rootSessionId) === physical && !physical.active.signal.aborted &&
+            !this.hasRootSessions(rootSessionId) && !this.hasPendingClaims(physical.tabId)) await this.retireAttachment(rootSessionId);
+      }
+    })();
+    const arm = { rootSessionId, release };
+    const abort = () => { void release().catch(this.report); };
+    arms.add(arm); // The exact acquisition stays pinned while physical Fetch admission awaits.
+    signal.addEventListener("abort", abort, { once: true });
+    physical.active.signal.addEventListener("abort", abort, { once: true });
+    admission = physical.fetch.armDownloadCapture(client, observer, onError);
+    try {
+      await admission;
+      if (released || signal.aborted || physical.active.signal.aborted || !this.clients.has(client) || this.physical.get(rootSessionId) !== physical) {
+        await release();
+        throw new Error("Download target retired while capture was arming");
+      }
+      return release;
+    } catch (error) { await release(); throw error; }
+  }
+
+  async close(client: RelaySessionClient): Promise<void> {
+    await Promise.allSettled([...(this.downloadArms.get(client) ?? [])].map((arm) => arm.release()));
     return this.release([...client.sessions.keys()].flatMap((id) => this.remove(client, id)));
   }
 
@@ -470,6 +520,7 @@ export class RelaySessionOwner {
     if (!physical || physical.active.signal.aborted || physical.rootSessionId !== rootSessionId) {
       return;
     }
+    if (method === "Page.downloadWillBegin" && physical.fetch.downloadUnavailable(params)) return;
     if (physical.fetch.event(method, params)) {
       return;
     }

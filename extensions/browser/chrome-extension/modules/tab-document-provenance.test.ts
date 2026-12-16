@@ -11,6 +11,7 @@ type TabDocumentNavigation = {
 
 type TabDocumentAccess = Pick<TabAccessPolicy, "invalidateTab" | "requireTab"> & {
   readonly fileAccessAllowed: boolean;
+  readonly incognitoAccessAllowed?: boolean;
   provenTabIsCurrent(tabId: number, epoch: TabAccessEpoch): boolean;
   recordRootCommit(tabId: number, url: string): void;
 };
@@ -55,9 +56,10 @@ function createHarness() {
   const proven = new Set([epoch, attachmentEpoch]);
   const isAttached = vi.fn<() => TabAccessEpoch | undefined>(() => attachmentEpoch);
   const isCurrent = vi.fn(() => true);
-  const tab = { id: 7, url: originalUrl, groupId: 7, windowId: 1 };
+  const tab = { id: 7, url: originalUrl, groupId: 7, windowId: 1, incognito: false };
   const access = {
     fileAccessAllowed: false,
+    incognitoAccessAllowed: false,
     provenTabIsCurrent: (tabId: number, candidate: TabAccessEpoch) =>
       tabId === 7 && proven.has(candidate),
     requireTab: vi.fn(async () => tab),
@@ -295,6 +297,19 @@ describe("commanded tab document provenance", () => {
       h.expectRetired();
     },
   );
+
+  it("preserves controlled navigation in a Chrome-permitted incognito tab", async () => {
+    h.access.incognitoAccessAllowed = true;
+    h.tab.incognito = true;
+    await h.confirmBlank();
+    expect(h.documents.get(7)?.navigation.confirmed).toBe(true);
+    expect(h.access.invalidateTab).not.toHaveBeenCalled();
+    h.send.mockClear();
+    h.access.incognitoAccessAllowed = false;
+    h.documents.observeTab(h.tab);
+    expect(h.access.invalidateTab).toHaveBeenCalledWith(7);
+    h.expectRetired();
+  });
 
   it.each([
     { name: "group move", tab: { groupId: -1 } },
