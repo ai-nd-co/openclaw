@@ -1,19 +1,19 @@
 import { OPENCLAW_TAB_GROUP_TITLE } from "./relay-core.js";
 
-export async function isTabSelected(tab) {
+export async function isTabSelected(tab, groupTitle = OPENCLAW_TAB_GROUP_TITLE) {
   const groupId = tab?.groupId;
   if (!Number.isInteger(groupId) || groupId < 0) {
     return false;
   }
   try {
     const group = await chrome.tabGroups.get(groupId);
-    return group.title === OPENCLAW_TAB_GROUP_TITLE;
+    return group.title === groupTitle;
   } catch {
     return false;
   }
 }
 
-export async function addTabToOpenClawGroup(tabId, { chromeApi, getGroupColor, created }) {
+export async function addTabToOpenClawGroup(tabId, { chromeApi, getGroupColor, created, groupTitle = OPENCLAW_TAB_GROUP_TITLE }) {
   const assertCurrent = () => created?.assertCurrent();
   const tab = await chromeApi.tabs.get(tabId);
   assertCurrent();
@@ -21,7 +21,7 @@ export async function addTabToOpenClawGroup(tabId, { chromeApi, getGroupColor, c
     throw new Error(`tab ${tabId} changed during creation`);
   }
   const groups = await chromeApi.tabGroups
-    .query({ title: OPENCLAW_TAB_GROUP_TITLE })
+    .query({ title: groupTitle })
     .catch(() => []);
   assertCurrent();
   const group = groups.find((candidate) => candidate.windowId === tab.windowId);
@@ -48,7 +48,7 @@ export async function addTabToOpenClawGroup(tabId, { chromeApi, getGroupColor, c
     if (created) {
       created.namingGroup = groupId;
     }
-    await chromeApi.tabGroups.update(groupId, { title: OPENCLAW_TAB_GROUP_TITLE, color });
+    await chromeApi.tabGroups.update(groupId, { title: groupTitle, color });
     assertCurrent();
   }
 }

@@ -13,6 +13,7 @@ type HarnessManagedDownload = {
 };
 type HarnessDownloadCapture = {
   armed: boolean;
+  ready: Promise<void>;
   promise: Promise<HarnessManagedDownload>;
   cancel: ReturnType<typeof vi.fn>;
 };
@@ -35,6 +36,7 @@ let pageState: {
 const sessionMocks = vi.hoisted(() => ({
   assertPageNavigationCompletedSafely: vi.fn(async () => {}),
   beginActionDownloadCaptureOnPage: vi.fn(() => ({
+    ready: Promise.resolve(),
     drain: vi.fn(async (): Promise<HarnessManagedDownload[] | undefined> => undefined),
     dispose: vi.fn(() => {}),
   })),

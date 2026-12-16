@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Agent Hub Browser</title>
+  <link rel="stylesheet" href="hub-settings.css" />
+</head>
+<body>
+  <h1>Agent Hub Browser</h1>
+  <p>Approved agents can work across ordinary browser tabs without per-page confirmation. Stop remote control disconnects them.</p>
+  <p id="state" role="status">Checking connection…</p>
+  <p id="actor"></p>
+  <p id="update" class="update"></p>
+  <button id="stop" class="danger" type="button">Stop remote control</button>
+  <section>
+    <h2>Pair this browser</h2>
+    <button id="enroll" type="button" hidden>Register with this folder's key</button>
+    <form id="pairing">
+      <label>Hub address<input id="origin" type="url" placeholder="https://your-hub.example" required autocomplete="off" /></label>
+      <label>Browser name<input id="label" maxlength="80" value="My Chrome" required autocomplete="off" /></label>
+      <label>Pairing code<input id="code" maxlength="128" required autocomplete="off" spellcheck="false" /></label>
+      <button id="pair" type="submit">Register browser</button>
+    </form>
+    <p>Create a code in your Hub manager. After registration, confirm this browser’s fingerprint there and choose the agents allowed to use it.</p>
+    <p id="fingerprint" class="fingerprint"></p>
+    <button id="export-public-key" type="button">Save public key for test-server upgrade</button>
+    <p>This exports only the public installation identifier. Your private key stays in Chrome.</p>
+  </section>
+  <section>
+    <h2>Browser control</h2>
+    <button id="connect" type="button">Connect now</button>
+    <p>Once connected, approved agents can access ordinary tabs across this browser, including newly opened tabs. No per-page sharing or tab-group selection is required. Use Stop remote control to disconnect.</p>
+    <p>Authorized agents can use websites, including Agent Hub. Chrome controls access to browser-internal pages and incognito mode.</p>
+  </section>
+  <section>
+    <h2>Remove local pairing</h2>
+    <p>This stops control and removes the local installation key. Revoke the old browser entry in your Hub manager too.</p>
+    <button id="remove" type="button">Remove local pairing</button>
+  </section>
+  <p id="message" role="alert"></p>
+  <script type="module" src="hub-settings.js"></script>
+</body>
+</html>

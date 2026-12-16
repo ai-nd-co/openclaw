@@ -167,7 +167,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             ? options.timeoutMs
             : resolved.actionTimeoutMs;
         const timeoutMs = Math.max(enumerationBudgetMs, resolved.remoteCdpHandshakeTimeoutMs);
-        await assertCdpEndpointAllowed(profile.cdpUrl, ssrfPolicy);
+        if (profile.driver !== "hub") await assertCdpEndpointAllowed(profile.cdpUrl, ssrfPolicy);
         const pages = await mod.listPagesViaPlaywright({
           cdpUrl: profile.cdpUrl,
           ...(profile.engine ? { engine: profile.engine } : {}),
@@ -178,8 +178,11 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             : {}),
           ...(options?.signal ? { signal: options.signal } : {}),
         });
+        const hubAccess = state().extensionRelays?.get(profile.name);
         const webExtensionTabIds =
-          profile.driver === "extension"
+          hubAccess?.ownership === "hub"
+            ? new Map(hubAccess.tabs().map((tab) => [tab.id, tab.tabId]))
+            : profile.driver === "extension"
             ? await fetchJson<ExtensionCdpTarget[]>(
                 appendCdpPath(cdpHttpBase, "/json/list"),
                 Math.min(timeoutMs, resolved.remoteCdpTimeoutMs),
@@ -220,6 +223,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           return tab;
         });
       }
+      if (profile.driver === "hub") throw new Error("Hub browser requires the original Playwright runtime");
     }
 
     const raw = await fetchJson<CdpTarget[]>(
@@ -354,6 +358,10 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         ownership: { status: "non-durable", reason: "browser-identity-unavailable" },
       };
     }
+    if (profile.driver === "hub") {
+      if (options?.requireDurableOwnership) throw new Error("Hub tabs are scoped to their authenticated browser lease");
+      return { ...tab, ownership: { status: "non-durable", reason: "browser-identity-unavailable" } };
+    }
     const cdpTimeouts = getRemoteCdpActionTimeouts();
     const ownership = await resolveCdpTabOwnership({
       profileName: profile.name,
@@ -428,6 +436,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             type: page.type,
           });
         }
+        if (profile.driver === "hub") throw new Error("Hub browser requires the original Playwright runtime");
         if (ssrfPolicyOpts.assertNavigationCurrent) {
           // Raw CDP cannot carry the automatic grant's final-effect authority fence.
           ssrfPolicyOpts = withBrowserNavigationPolicy(state().resolved.ssrfPolicy, {

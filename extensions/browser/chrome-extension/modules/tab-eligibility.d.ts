@@ -25,5 +25,5 @@ export function effectiveTabUrl(tab: BrowserTabSnapshot | null | undefined): str
 
 export function tabEligibility(
   tab: BrowserTabSnapshot | null | undefined,
-  options?: { fileAccessAllowed?: boolean; controlledBlank?: boolean },
+  options?: { fileAccessAllowed?: boolean; controlledBlank?: boolean; incognitoAccessAllowed?: boolean },
 ): TabEligibilityResult;

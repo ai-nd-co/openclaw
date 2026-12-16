@@ -48,7 +48,7 @@ function captureDownloads(
   drain: ReturnType<typeof session.beginActionDownloadCaptureOnPage>["drain"],
 ) {
   const dispose = vi.fn();
-  session.beginActionDownloadCaptureOnPage.mockReturnValueOnce({ drain, dispose });
+  session.beginActionDownloadCaptureOnPage.mockReturnValueOnce({ ready: Promise.resolve(), drain, dispose });
   return dispose;
 }
 function holdClick(options: Partial<Parameters<typeof mod.clickViaPlaywright>[0]> = {}) {

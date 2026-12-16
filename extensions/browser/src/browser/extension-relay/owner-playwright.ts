@@ -1,7 +1,7 @@
 import type { Browser } from "playwright-core";
 import { connectOverCdpTransport } from "../pw-session-cdp-transport.js";
 import type { RelayOperationReference } from "./owner-client.js";
-import { getBorrowedRelayCdpAccess, type BorrowedRelayAccess } from "./relay-access.js";
+import { getBorrowedRelayCdpAccess, type PreparedRelayAccess } from "./relay-access.js";
 
 // Navigation recovery gets its own reference-bound connection. DOM references remain
 // on the ordinary cached Page/Frame and are never copied into this operation cache.
@@ -14,25 +14,30 @@ export async function closeRelayOperationConnection(
   if (!pending) {
     return;
   }
-  await (await pending).close();
-  if (operationConnections.get(reference) === pending) {
-    operationConnections.delete(reference);
+  try { await (await pending).close(); }
+  finally {
+    if (operationConnections.get(reference) === pending) operationConnections.delete(reference);
   }
 }
 
 export async function connectRelayBrowser(
-  relay: BorrowedRelayAccess,
+  relay: PreparedRelayAccess,
   cdpUrl: string,
   reference?: RelayOperationReference,
 ): Promise<Browser> {
   const existing = reference && operationConnections.get(reference);
   if (existing) {
     const browser = await existing;
-    relay.client.assertCurrent();
-    if (!(await reference.resolve())) {
-      throw new Error("Captured relay connection was superseded");
+    try {
+      relay.client.assertCurrent();
+      if (getBorrowedRelayCdpAccess(cdpUrl) !== relay || !(await reference.resolve())) {
+        throw new Error("Captured relay connection was superseded");
+      }
+      return browser;
+    } catch (error) {
+      await closeRelayOperationConnection(reference);
+      throw error;
     }
-    return browser;
   }
   const pending = (async () => {
     const transport = await (reference ? reference.openTransport() : relay.client.openTransport());
@@ -57,7 +62,7 @@ export async function connectRelayBrowser(
   if (reference) {
     operationConnections.set(reference, pending);
     void pending.catch(() => {
-      operationConnections.delete(reference);
+      if (operationConnections.get(reference) === pending) operationConnections.delete(reference);
     });
   }
   return await pending;

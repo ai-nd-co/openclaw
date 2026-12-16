@@ -12,7 +12,7 @@ export type ProfileStatus = {
   cdpPort: number | null;
   cdpUrl: string | null;
   color: string;
-  driver: "openclaw" | "existing-session" | "extension";
+  driver: "openclaw" | "existing-session" | "extension" | "hub";
   running: boolean;
   tabCount: number;
   isDefault: boolean;
@@ -84,7 +84,7 @@ export type BrowserTabOwnership =
 export type BrowserStatus = {
   enabled: boolean;
   profile?: string;
-  driver?: "openclaw" | "existing-session" | "extension";
+  driver?: "openclaw" | "existing-session" | "extension" | "hub";
   engine?: BrowserEngineId;
   sessionScope?: BrowserEngineDescriptor["sessionScope"];
   screenshotFidelity?: BrowserEngineDescriptor["screenshotFidelity"];

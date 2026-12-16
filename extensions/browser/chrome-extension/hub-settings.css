@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+body { min-width: 350px; max-width: 640px; margin: 0 auto; padding: 20px; }
+h1 { margin: 0 0 12px; font-size: 22px; }
+h2 { font-size: 16px; }
+section { border-top: 1px solid #8886; margin-top: 20px; padding-top: 10px; }
+label { display: block; margin: 12px 0; }
+input { display: block; box-sizing: border-box; width: 100%; padding: 8px; font: inherit; }
+button { padding: 9px 12px; margin: 6px 6px 6px 0; font: inherit; cursor: pointer; }
+.danger { background: #a32323; color: white; border: 0; border-radius: 4px; }
+.fingerprint { font: 12px/1.5 monospace; overflow-wrap: anywhere; }
+#message { color: light-dark(#a32323, #ffb3b3); }
+.update { font-size: 12px; opacity: 0.85; }

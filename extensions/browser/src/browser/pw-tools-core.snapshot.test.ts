@@ -14,6 +14,7 @@ const formatAriaSnapshot = vi.fn();
 const gotoPageWithNavigationGuard = vi.fn();
 const createDownloadCaptureForPage = vi.fn(() => ({
   armed: true,
+      ready: Promise.resolve(),
   promise: new Promise(() => {}),
   cancel: vi.fn(),
 }));

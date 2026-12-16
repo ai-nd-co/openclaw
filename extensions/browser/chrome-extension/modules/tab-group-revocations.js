@@ -8,6 +8,7 @@ export function createTabGroupRevocations({
   invalidateDocuments,
   invalidateAll,
   reviseDiscovery,
+  groupTitle = OPENCLAW_TAB_GROUP_TITLE,
 }) {
   const revocations = new Map();
   let revision = 0;
@@ -31,7 +32,7 @@ export function createTabGroupRevocations({
       return;
     }
     reviseDiscovery();
-    if (!removed && group.title === OPENCLAW_TAB_GROUP_TITLE) {
+    if (!removed && group.title === groupTitle) {
       for (const created of createdTabs.values()) {
         if (
           !created.handedOff &&

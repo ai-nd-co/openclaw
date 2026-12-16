@@ -2,6 +2,11 @@
 // allowed document changes. Page data, execution contexts, and actions do not.
 // These are exact protocol methods, never a caller-supplied access override.
 export const TAB_SCOPED_COMMANDS = new Set([
+  "Browser.setPermission",
+  "Browser.resetPermissions",
+  "Storage.getCookies",
+  "Storage.setCookies",
+  "Storage.clearCookies",
   "Page.navigate",
   "Page.reload",
   "Page.navigateToHistoryEntry",

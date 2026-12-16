@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Agent Hub Browser (development)",
+  "version": "0.5.6",
+  "incognito": "spanning",
+  "description": "Connect your existing Chrome browser to explicitly approved Agent Hub agents.",
+  "minimum_chrome_version": "125",
+  "permissions": ["debugger", "tabs", "tabGroups", "storage", "alarms", "declarativeNetRequest", "contentSettings"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": {"service_worker": "hub-background.js", "type": "module"},
+  "action": {"default_title": "Open Agent Hub Browser"},
+  "options_ui": {"page": "hub-settings.html", "open_in_tab": true},
+  "content_security_policy": {"extension_pages": "script-src 'self'; object-src 'none'"}
+}

@@ -1,4 +1,5 @@
 import os from "node:os";
+import { canonicalHubOrigin } from "../../chrome-extension/modules/hub-installation-proof.js";
 import path from "node:path";
 import { parseBrowserHttpUrl, redactCdpUrl } from "openclaw/plugin-sdk/browser-cdp";
 import type {
@@ -63,6 +64,8 @@ export type ResolvedBrowserConfig = Omit<ResolvedBrowserConfigContract, "profile
   /** Explicit policy, including {}, suppresses request-scoped preview defaults. */
   ssrfPolicyConfigured?: boolean;
   /** Default loopback port for extension-driver relay servers. */
+  hubConnections?: BrowserConfig["hubConnections"];
+  hubBrowserEndpoints?: Record<string, string>;
   extensionRelayDefaultPort: number;
   /** Assigned loopback relay port per extension-driver profile (no explicit cdpPort). */
   extensionRelayPorts: Record<string, number>;
@@ -325,6 +328,7 @@ export function resolveBrowserConfig(
     attachOnly: cfg?.attachOnly === true,
     defaultProfile,
     profiles,
+    hubConnections: cfg?.hubConnections,
     tabCleanup: resolveBrowserTabCleanupConfig(cfg),
     ssrfPolicy: resolveBrowserSsrFPolicy(cfg),
     ssrfPolicyConfigured: cfg?.ssrfPolicy !== undefined,
@@ -361,8 +365,24 @@ export function resolveProfile(
 
   const adapter = resolveBrowserEngine(profile.engine);
   const engine = adapter.descriptor.id;
+  if (profile.driver === "hub" && engine !== "chromium") throw new Error("Hub browser profiles require the Chromium engine");
   if (adapter.resolveExternalProfile) {
     return adapter.resolveExternalProfile(profileName, profile);
+  }
+
+  if (profile.driver === "hub") {
+    if (!profile.hub) throw new Error(`Hub browser profile "${profileName}" requires hub settings.`);
+    const connection = getOwnBrowserProfile(resolved.hubConnections, profile.hub.connection);
+    if (!connection) throw new Error(`Hub browser connection "${profile.hub.connection}" is not configured by the owner.`);
+    const origin = canonicalHubOrigin(connection.origin);
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(profile.hub.browserId) ||
+        !profile.hub.agent.trim() || profile.hub.agent.length > 128 || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(connection.fingerprintEnv)) {
+      throw new Error(`Hub browser profile "${profileName}" has invalid actor settings.`);
+    }
+    return { name: profileName, engine, driver: "hub", hub: { ...profile.hub, origin, fingerprintEnv: connection.fingerprintEnv },
+      cdpUrl: resolved.hubBrowserEndpoints?.[profileName] ?? `hub+cdp://unprepared-${profileName}`,
+      cdpPort: 0, cdpHost: "", cdpIsLoopback: false, color: DEFAULT_OPENCLAW_BROWSER_COLOR,
+      headless: false, headlessSource: "default", attachOnly: true };
   }
 
   const rawProfileUrl = profile.cdpUrl?.trim() ?? "";

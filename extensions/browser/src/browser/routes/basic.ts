@@ -179,7 +179,7 @@ async function buildBrowserStatus(
     availableEngines: listBrowserEngines(),
     transport: capabilities.usesChromeMcp
       ? ("chrome-mcp" as const)
-      : capabilities.mode === "local-extension"
+      : (capabilities.mode === "local-extension" || capabilities.mode === "remote-hub")
         ? ("extension" as const)
         : ("cdp" as const),
     running: cdpReady,
@@ -189,7 +189,7 @@ async function buildBrowserStatus(
     pid: capabilities.usesChromeMcp
       ? getChromeMcpPid(profileCtx.profile.name)
       : (profileState?.running?.pid ?? null),
-    cdpPort: capabilities.usesChromeMcp ? null : profileCtx.profile.cdpPort,
+    cdpPort: capabilities.usesChromeMcp || profileCtx.profile.driver === "hub" ? null : profileCtx.profile.cdpPort,
     cdpUrl: profileCtx.profile.cdpUrl ? (redactCdpUrl(profileCtx.profile.cdpUrl) ?? null) : null,
     chosenBrowser: profileState?.running?.exe.kind ?? null,
     detectedBrowser: detected?.kind ?? null,
@@ -306,7 +306,7 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
             }
             const relay = ctx.state().extensionRelays?.get(profileCtx.profile.name);
             const identity =
-              relay?.ownership === "borrowed"
+              relay && relay.ownership !== "owned"
                 ? (await relay.client.status()).identity
                 : relay?.bridge.identity;
             const report = buildBrowserDoctorReport({
@@ -381,11 +381,17 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
     if (!name) {
       return jsonError(res, 400, "name is required");
     }
-    if (driver && driver !== "openclaw" && driver !== "clawd" && driver !== "existing-session") {
+    if (driver === "hub") {
+      const allowed = new Set(["name", "color", "driver", "hubConnection", "hubBrowserId", "hubAgent", "cdpUrl", "userDataDir"]);
+      if (Object.keys(body).some((key) => !allowed.has(key))) {
+        return jsonError(res, 400, "Hub profile creation only selects an owner-configured connection, browserId and agent");
+      }
+    }
+    if (driver && driver !== "openclaw" && driver !== "clawd" && driver !== "existing-session" && driver !== "hub") {
       return jsonError(
         res,
         400,
-        `unsupported profile driver "${driver}"; use "openclaw", "clawd", or "existing-session"`,
+        `unsupported profile driver "${driver}"; use "openclaw", "clawd", "existing-session", or "hub"`,
       );
     }
 
@@ -399,8 +405,12 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
           color: color || undefined,
           cdpUrl: cdpUrl || undefined,
           userDataDir: userDataDir || undefined,
+          hub: driver === "hub" ? {
+            connection: toStringOrEmpty(body.hubConnection), browserId: toStringOrEmpty(body.hubBrowserId),
+            agent: toStringOrEmpty(body.hubAgent),
+          } : undefined,
           driver:
-            driver === "existing-session"
+            driver === "hub" ? "hub" : driver === "existing-session"
               ? "existing-session"
               : driver === "openclaw" || driver === "clawd"
                 ? "openclaw"

@@ -29,14 +29,23 @@ export function refreshResolvedBrowserConfigFromDisk(params: {
       !lifecycle?.transitionReason &&
       !lifecycle?.cleanupRelays.has(relay) &&
       profile?.driver === "extension" &&
-      profile.cdpPort === relay.port &&
-      relay.ownership !== "borrowed"
+      relay.ownership === "owned" &&
+      profile.cdpPort === relay.port
     ) {
       extensionRelayInternalTokens[name] = relay.internalToken;
     }
   }
+  const hubBrowserEndpoints: Record<string, string> = {};
+  for (const [name, endpoint] of Object.entries(previousResolved.hubBrowserEndpoints ?? {})) {
+    const relay = current.extensionRelays?.get(name);
+    if (relay?.ownership === "hub" && relay.client.connected &&
+        isDeepStrictEqual(previousResolved.profiles[name]?.hub, freshResolved.profiles[name]?.hub)) {
+      hubBrowserEndpoints[name] = endpoint;
+    }
+  }
   current.resolved = {
     ...freshResolved,
+    hubBrowserEndpoints,
     // Admission, security and relay authentication belong to the running
     // service; a request must not adopt changes that are waiting for its restart.
     enabled: previousResolved.enabled,
@@ -89,6 +98,7 @@ export function refreshResolvedBrowserConfigFromDisk(params: {
           (key) => (before[key] ?? "") !== (nextProfile[key] ?? ""),
         ),
       );
+      if (!isDeepStrictEqual(before.hub, nextProfile.hub)) changed.push("hub");
       if (!isDeepStrictEqual(before.mcpArgs, nextProfile.mcpArgs)) {
         changed.push("mcpArgs");
       }
@@ -98,7 +108,7 @@ export function refreshResolvedBrowserConfigFromDisk(params: {
           state: current,
           runtime,
           reason,
-          closeRelay: before.driver === "extension",
+          closeRelay: before.driver === "extension" || before.driver === "hub",
           exposeReason: true,
         }).catch(() => {});
         runtime.lastTargetId = null;
@@ -113,7 +123,7 @@ export function refreshResolvedBrowserConfigFromDisk(params: {
       runtime,
       reason: "profile removed from config",
       terminal: "config-removed",
-      closeRelay: runtime.profile.driver === "extension",
+      closeRelay: runtime.profile.driver === "extension" || runtime.profile.driver === "hub",
       exposeReason: true,
     })
       .then(() => {

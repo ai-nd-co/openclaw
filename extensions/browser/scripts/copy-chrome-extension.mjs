@@ -45,6 +45,7 @@ async function main() {
       return (
         !/(?:sidepanel|copilot|page-share)/iu.test(basename) &&
         !source.endsWith(".test.ts") &&
+        !source.endsWith(".test.mjs") &&
         !source.endsWith(".test-support.ts") &&
         !source.endsWith(".test-harness.ts") &&
         !source.endsWith(".d.ts")

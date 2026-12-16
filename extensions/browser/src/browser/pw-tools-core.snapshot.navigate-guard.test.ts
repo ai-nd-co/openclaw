@@ -104,6 +104,7 @@ describe("pw-tools-core.snapshot navigate guard", () => {
     };
     const downloadCapture = {
       armed: true,
+      ready: Promise.resolve(),
       promise: Promise.resolve(download),
       cancel: vi.fn(),
     };
@@ -137,6 +138,7 @@ describe("pw-tools-core.snapshot navigate guard", () => {
     const { promise: capture, reject: rejectCapture } = Promise.withResolvers<never>();
     const downloadCapture = {
       armed: true,
+      ready: Promise.resolve(),
       promise: capture,
       cancel: vi.fn(),
     };
@@ -167,6 +169,7 @@ describe("pw-tools-core.snapshot navigate guard", () => {
     };
     const downloadCapture = {
       armed: true,
+      ready: Promise.resolve(),
       promise: Promise.resolve(download),
       cancel: vi.fn(),
     };

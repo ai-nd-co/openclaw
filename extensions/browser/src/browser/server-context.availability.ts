@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { ensureHubBrowserForProfile } from "./hub-relay/profile-lifecycle.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { waitForBrowserStartup } from "../sdk-node-runtime.js";
 import {
@@ -193,6 +194,7 @@ export function createProfileAvailability({
   // is cheap and idempotent.
   const ensureExtensionRelay = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
+    if (capabilities.mode === "remote-hub") return await ensureHubBrowserForProfile(state(), profile, signal);
     if (capabilities.mode !== "local-extension") {
       return undefined;
     }
@@ -204,7 +206,7 @@ export function createProfileAvailability({
   };
   const isReachable = async (timeoutMs?: number, options?: { signal?: AbortSignal }) => {
     const relay = await ensureExtensionRelay(options?.signal);
-    if (relay?.ownership === "borrowed") {
+    if (relay && relay.ownership !== "owned") {
       const ready = await relay.client.status();
       options?.signal?.throwIfAborted();
       return ready.ready && state().extensionRelays?.get(profile.name) === relay;
@@ -261,7 +263,7 @@ export function createProfileAvailability({
       return await isTransportAvailable(timeoutMs, signal);
     }
     const relay = await ensureExtensionRelay(signal);
-    if (relay?.ownership === "borrowed") {
+    if (relay && relay.ownership !== "owned") {
       const ready = await relay.client.status();
       signal?.throwIfAborted();
       return ready.ready && state().extensionRelays?.get(profile.name) === relay;
@@ -459,6 +461,11 @@ export function createProfileAvailability({
       await waitForChromeMcpReadyAfterAttach(signal);
       return;
     }
+    if (capabilities.mode === "remote-hub") {
+      await ensureHubBrowserForProfile(state(), profile, signal);
+      signal.throwIfAborted();
+      return;
+    }
     const current = state();
     const remoteCdp = capabilities.isRemote;
     const attachOnly = profile.attachOnly;
@@ -474,7 +481,7 @@ export function createProfileAvailability({
       const { ensureExtensionRelayForProfile } = await getExtensionRelayModule();
       const relay = await ensureExtensionRelayForProfile(current, profile, signal);
       const connected =
-        relay.ownership === "borrowed"
+        relay.ownership !== "owned"
           ? (
               await waitForProfileOperation(
                 relay.client.status(CHROME_MCP_ATTACH_READY_WINDOW_MS),
@@ -669,6 +676,7 @@ export function createProfileAvailability({
       state: current,
       runtime,
       reason: "stop requested",
+      closeRelay: profile.driver === "hub",
       managedChrome: "stop",
     });
     return {

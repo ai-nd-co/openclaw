@@ -263,7 +263,7 @@ describe("browser manage output", () => {
       "__exit__:1",
     );
 
-    expect(capture.runtimeErrors.at(-1)).toContain("--driver must be openclaw or existing-session");
+    expect(capture.runtimeErrors.at(-1)).toContain("--driver must be openclaw, existing-session, or hub");
     expect(gateway).not.toHaveBeenCalled();
   });
 

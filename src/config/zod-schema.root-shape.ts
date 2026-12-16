@@ -121,6 +121,11 @@ export const OpenClawSchemaShape = {
       snapshotDefaults: BrowserSnapshotDefaultsSchema,
       /** SSRF policy for browser navigation/open-tab operations. */
       ssrfPolicy: SsrFPolicyConfigSchema.optional(),
+      /** Owner-managed Hub endpoints and machine credentials; profile creation only selects a named connection. */
+      hubConnections: z.record(z.string().regex(/^[a-z0-9-]+$/), z.strictObject({
+        origin: z.string().url(),
+        fingerprintEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+      })).optional(),
       profiles: z
         .record(
           z.string().regex(/^[a-z0-9-]+$/, "Profile names must be alphanumeric with hyphens only"),
@@ -148,8 +153,15 @@ export const OpenClawSchemaShape = {
                   z.literal("clawd"),
                   z.literal("existing-session"),
                   z.literal("extension"),
+                  z.literal("hub"),
                 ])
                 .optional(),
+              /** An approved browser actor on an owner-configured Hub connection. */
+              hub: z.strictObject({
+                connection: z.string().regex(/^[a-z0-9-]+$/),
+                browserId: z.string().uuid(),
+                agent: z.string().trim().min(1).max(128),
+              }).optional(),
               /** If true, launch this profile in headless mode. Falls back to browser.headless. */
               headless: z.boolean().optional(),
               /** Browser executable path for this profile. Falls back to browser.executablePath. */
@@ -161,6 +173,7 @@ export const OpenClawSchemaShape = {
               (value) =>
                 value.driver === "existing-session" ||
                 value.driver === "extension" ||
+                value.driver === "hub" ||
                 value.cdpPort ||
                 value.cdpUrl,
               {
@@ -175,6 +188,12 @@ export const OpenClawSchemaShape = {
                 'Profile cdpUrl is not supported with driver="extension" (the relay owns the endpoint)',
             })
             .superRefine((value, ctx) => {
+              if (value.driver === "hub") {
+                if (!value.hub) ctx.addIssue({code:"custom",path:["hub"],message:"Hub profiles require a named connection, browserId and agent"});
+                if (value.cdpUrl || value.cdpPort || value.engine === "lightpanda" || value.mcpCommand || value.mcpArgs || value.executablePath || value.headless !== undefined || value.attachOnly === false) {
+                  ctx.addIssue({code:"custom",message:"Hub profiles use their authenticated Chromium endpoint, without local/CDP launch settings"});
+                }
+              } else if (value.hub) ctx.addIssue({code:"custom",path:["hub"],message:"Hub settings require driver=hub"});
               if (value.engine !== "lightpanda") {
                 return;
               }
@@ -243,6 +262,9 @@ export const OpenClawSchemaShape = {
     .superRefine((value, ctx) => {
       const endpoints = new Map<string, { name: string; engine?: string }>();
       for (const [name, profile] of Object.entries(value.profiles ?? {})) {
+        if (profile.driver === "hub" && profile.hub && !Object.hasOwn(value.hubConnections ?? {}, profile.hub.connection)) {
+          ctx.addIssue({ code: "custom", path: ["profiles", name, "hub", "connection"], message: "Select an owner-configured browser.hubConnections entry" });
+        }
         const endpoint = profile.cdpUrl ? URL.parse(profile.cdpUrl) : null;
         if (!endpoint) {
           continue;

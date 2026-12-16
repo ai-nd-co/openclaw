@@ -8,7 +8,8 @@ type BrowserProfileMode =
   | "local-existing-session"
   | "local-extension"
   | "lightweight-cdp"
-  | "remote-cdp";
+  | "remote-cdp"
+  | "remote-hub";
 
 export type BrowserProfileCapabilities = {
   mode: BrowserProfileMode;

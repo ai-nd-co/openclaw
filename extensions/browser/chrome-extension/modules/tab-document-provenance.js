@@ -39,6 +39,7 @@ export function createTabDocumentProvenance({ access }) {
       tab.windowId !== document.windowId ||
       !tabEligibility(tab, {
         fileAccessAllowed: access.fileAccessAllowed,
+        incognitoAccessAllowed: access.incognitoAccessAllowed === true,
         controlledBlank: true,
       }).eligible
     ) {

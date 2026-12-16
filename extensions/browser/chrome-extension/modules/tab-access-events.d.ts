@@ -34,4 +34,14 @@ export function registerTabAccessEvents(options: {
   pauseTab(tabId: number): void | Promise<void>;
   removeTabFromOpenClawGroup(tabId: number): void | Promise<void>;
   runAccessMutation(task: () => void | Promise<void>): Promise<void>;
+  /**
+   * Sees each event of a tab whose access is current; true consumes it.
+   * forward() delivers a consumed event later, if access is still current.
+   */
+  interceptEvent?(
+    source: { tabId?: number; sessionId?: string },
+    method: string,
+    params: unknown,
+    forward: () => void,
+  ): boolean;
 }): void;

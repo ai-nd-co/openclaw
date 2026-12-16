@@ -12,6 +12,7 @@ export function registerTabAccessEvents({
   pauseTab,
   removeTabFromOpenClawGroup,
   runAccessMutation,
+  interceptEvent,
 }) {
   const chrome = globalThis.chrome;
   let groupEventRevision = 0;
@@ -24,7 +25,7 @@ export function registerTabAccessEvents({
     if (!accessEpoch || !policy.epochIsCurrent(source.tabId, accessEpoch)) {
       return;
     }
-    policy.forwardDocumentEvent(
+    const forward = () => policy.forwardDocumentEvent(
       {
         type: "cdpEvent",
         tabId: source.tabId,
@@ -34,6 +35,16 @@ export function registerTabAccessEvents({
       },
       send,
     );
+    // Hub mode answers its own leave prompts here; those events are not
+    // forwarded unless the answer fails (then forward runs, rechecking access).
+    if (interceptEvent?.(source, method, params, () => {
+      if (attachments.get(source.tabId)?.epoch === accessEpoch && policy.epochIsCurrent(source.tabId, accessEpoch)) {
+        forward();
+      }
+    })) {
+      return;
+    }
+    forward();
   });
 
   chrome.debugger.onDetach.addListener((source, reason) => {
@@ -86,8 +97,9 @@ export function registerTabAccessEvents({
       try {
         await accessReady;
         await policy.replaceTab(addedTabId, removedTabId);
-        await Promise.allSettled(detaching);
       } finally {
+        // Also when saving the moved pause failed: the barrier outlives the debugger cleanup.
+        await Promise.allSettled(detaching);
         policy.endRevocation(revocation);
         scheduleTabsSync();
       }

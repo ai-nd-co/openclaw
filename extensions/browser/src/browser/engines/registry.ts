@@ -14,6 +14,7 @@ const chromiumEngine: BrowserEngineAdapter = {
   supportsRequest: () => true,
   capabilities(profile) {
     const usesChromeMcp = profile.driver === "existing-session";
+    const usesHub = profile.driver === "hub";
     const usesExtension = profile.driver === "extension";
     const isRemote = !usesChromeMcp && !usesExtension && !profile.cdpIsLoopback;
     const localManaged = !usesChromeMcp && !usesExtension && !isRemote;
@@ -31,8 +32,8 @@ const chromiumEngine: BrowserEngineAdapter = {
       supportsDialogs: true,
       supportsConsole: true,
       supportsNativeSnapshots: true,
-      requiresCompleteTargetEnumeration: profile.driver === "extension",
-      mode: usesChromeMcp
+      requiresCompleteTargetEnumeration: usesExtension || usesHub,
+      mode: usesHub ? "remote-hub" : usesChromeMcp
         ? "local-existing-session"
         : usesExtension
           ? "local-extension"

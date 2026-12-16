@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { RelayDownloadObserver, RelayDownloadResponse } from "./relay-downloads.js";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
 type PhysicalSender = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -21,6 +22,9 @@ type FetchState =
   | { kind: "releasing"; lease: Lease; reason: "disable" | "close"; done: Promise<void> }
   | { kind: "uncertain"; lease: Lease; error: unknown }
   | { kind: "retiring"; lease?: Lease };
+type DownloadResponseEvent = Record<string, unknown> & { requestId: string; frameId: string; request: { url: string }; responseHeaders: unknown[] };
+type DownloadClaim = { owner: object; observer: RelayDownloadObserver; refs: Map<object, ((error: Error) => void) | undefined> };
+type DownloadPause = { nativeId: string; claim: DownloadClaim; canceled: boolean; opening?: Promise<[string, OwnedStream]>; stream?: [string, OwnedStream]; cleaning?: Promise<void> };
 type OwnedStream = {
   owner: object;
   nativeHandle: string;
@@ -48,6 +52,11 @@ export class RelayFetch {
   private state: FetchState = { kind: "idle" };
   private readonly streams = new Map<string, OwnedStream>();
   private readonly closedOwners = new WeakSet<object>();
+  private download?: DownloadClaim;
+  private readonly downloadPauses = new Map<string, DownloadPause>();
+  private responseCaptureInstalled = false;
+  private normalParams?: Record<string, unknown>;
+  private configuration: Promise<void> = Promise.resolve();
   private retirement?: Promise<{ errors: unknown[] }>;
 
   // Integration must bind this sender to the exact physical attachment generation,
@@ -130,7 +139,12 @@ export class RelayFetch {
           if (this.state.kind !== "owned") {
             throw new Error("Fetch enable superseded by release");
           }
-          const result = await this.nativeFetch(lease, "Fetch.enable", input);
+          if (this.responseCaptureInstalled && this.hasResponsePatterns(input)) throw new Error("Response interception is already owned by download capture");
+          const result = await this.configure(async () => {
+            const result = await this.nativeFetch(lease, "Fetch.enable", this.downloadParams(input, true));
+            this.normalParams = input ?? {};
+            return result;
+          });
           this.assertLiveLease(lease);
           if (this.state.kind !== "owned" || this.closedOwners.has(owner)) {
             throw new Error("Fetch enable superseded by release");
@@ -150,6 +164,7 @@ export class RelayFetch {
         }
         return this.release(this.state.lease, "disable").then(() => ({}));
       }
+      if (this.responseCaptureInstalled && method === "Fetch.continueRequest" && input?.interceptResponse === true) throw new Error("Response interception is already owned by download capture");
       const stages = REQUEST_STAGES.get(method);
       if (!stages) {
         throw new Error(`Unsupported Fetch command: ${method}`);
@@ -230,6 +245,12 @@ export class RelayFetch {
     const input = asOptionalRecord(params);
     const state = this.state;
     const lease = "lease" in state ? state.lease : undefined;
+    const response = method === "Fetch.requestPaused" && (input?.responseStatusCode !== undefined || input?.responseErrorReason !== undefined);
+    if (response && this.responseCaptureInstalled && typeof input?.requestId === "string") {
+      if (this.download?.refs.size && this.isDownloadResponse(input)) this.captureDownload(this.download, input);
+      else void this.send("Fetch.continueResponse", { requestId: input.requestId }).catch(() => {});
+      return true;
+    }
     if (!lease?.acceptEvents || typeof input?.requestId !== "string") {
       return true;
     }
@@ -294,10 +315,13 @@ export class RelayFetch {
     const pauses = lease ? [...lease.pauses.values()].filter((pause) => !pause.pending) : [];
     lease?.pauses.clear();
     const streams = [...this.streams];
+    this.download = undefined;
+    const downloadPauses = [...this.downloadPauses.values()];
     this.state = { kind: "retiring", ...(lease ? { lease } : {}) };
     this.retirement = Promise.resolve().then(async () => {
       const errors: unknown[] = [];
       const cleanup = [
+        ...downloadPauses.map((pause) => this.cleanupDownload(pause)),
         ...pauses.map((pause) => this.sendPauseCleanup(pause)),
         ...streams.map(([handle, stream]) => this.closeStream(handle, stream)),
       ];
@@ -336,8 +360,149 @@ export class RelayFetch {
       lease.acceptEvents = false;
       lease.pauses.clear();
     }
+    this.download = undefined;
+    for (const pause of this.downloadPauses.values()) pause.canceled = true;
+    this.downloadPauses.clear();
     this.streams.clear();
     this.state = { kind: "gone" };
+  }
+
+  /** An operation-scoped response claim shares this physical Fetch owner with routing. */
+  async armDownloadCapture(owner: object, observer: RelayDownloadObserver, onError?: (error: Error) => void): Promise<() => Promise<void>> {
+    if (["gone", "retiring", "releasing", "uncertain"].includes(this.state.kind)) throw new Error("Fetch attachment is unavailable for download capture");
+    if (this.hasResponsePatterns(this.normalParams)) throw new Error("Download capture cannot take a response already owned by a response interceptor");
+    if (this.download && this.download.owner !== owner) throw new Error("Download capture is owned by another client");
+    const claim = this.download ?? { owner, observer, refs: new Map<object, ((error: Error) => void) | undefined>() };
+    const ref = {};
+    claim.refs.set(ref, onError); this.download = claim;
+    try {
+      await this.configure(async () => {
+        if (this.download !== claim || !claim.refs.has(ref)) throw new Error("Download capture retired before admission");
+        this.responseCaptureInstalled = true;
+        await this.send("Fetch.enable", this.downloadParams(this.normalParams, this.state.kind === "owned"));
+      });
+    } catch (error) {
+      claim.refs.delete(ref);
+      if (!claim.refs.size && this.download === claim) this.download = undefined;
+      throw error;
+    }
+    let released: Promise<void> | undefined;
+    return () => released ??= (async () => {
+      claim.refs.delete(ref);
+      if (claim.refs.size || this.download !== claim) return;
+      this.download = undefined;
+      await Promise.allSettled([...this.downloadPauses.values()].filter((pause) => pause.claim === claim).map((pause) => this.cleanupDownload(pause)));
+      if (this.state.kind === "gone" || this.state.kind === "retiring") return;
+      await this.configure(async () => {
+        if (this.state.kind === "owned") await this.send("Fetch.enable", this.normalParams ?? {});
+        else if (!this.download) await this.send("Fetch.disable");
+        if (!this.download) this.responseCaptureInstalled = false;
+      });
+    })();
+  }
+
+  notifyDownloadFailure(error: unknown): void {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    for (const notify of this.download?.refs.values() ?? []) {
+      try { notify?.(failure); } catch { /* A consumer cannot prevent physical retirement. */ }
+    }
+  }
+
+  downloadUnavailable(params: unknown): boolean {
+    const input = asOptionalRecord(params);
+    const claim = this.download;
+    if (!claim || !claim.refs.size || typeof input?.url !== "string" || /^https?:\/\//u.test(input.url)) return false;
+    const failure = new Error("Extension download byte capture supports HTTP(S) attachment responses; blob, data and file downloads are unavailable");
+    this.notifyDownloadFailure(failure);
+    return true;
+  }
+
+  private configure<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.configuration.then(operation);
+    this.configuration = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private hasResponsePatterns(params: Record<string, unknown> | undefined): boolean {
+    return Array.isArray(params?.patterns) && params.patterns.some((pattern) => asOptionalRecord(pattern)?.requestStage === "Response");
+  }
+
+  private downloadParams(params: Record<string, unknown> | undefined, normal: boolean): Record<string, unknown> {
+    if (!this.download) return params ?? {};
+    const patterns = normal ? (Array.isArray(params?.patterns) ? params.patterns : [{}]) : [];
+    return { ...params, patterns: [...patterns, { urlPattern: "*", requestStage: "Response" }] };
+  }
+
+  private isDownloadResponse(params: Record<string, unknown>): params is DownloadResponseEvent {
+    const request = asOptionalRecord(params.request);
+    if (typeof params.requestId !== "string" || typeof request?.url !== "string" || !/^https?:\/\//u.test(request.url) || typeof params.frameId !== "string" ||
+        typeof params.responseStatusCode !== "number" || params.responseStatusCode < 200 || params.responseStatusCode >= 300) return false;
+    return Array.isArray(params.responseHeaders) && params.responseHeaders.some((header) => {
+      const value = asOptionalRecord(header);
+      return typeof value?.name === "string" && value.name.toLowerCase() === "content-disposition" &&
+        typeof value.value === "string" && /^\s*attachment(?:;|$)/iu.test(value.value);
+    });
+  }
+
+  private captureDownload(claim: DownloadClaim, input: DownloadResponseEvent): void {
+    const nativeId = input.requestId;
+    const pause: DownloadPause = { nativeId, claim, canceled: false };
+    this.downloadPauses.set(nativeId, pause);
+    const assertCurrent = () => {
+      if (pause.canceled || this.download !== claim || !claim.refs.size || this.downloadPauses.get(nativeId) !== pause ||
+          this.state.kind === "gone" || this.state.kind === "retiring" || this.state.kind === "uncertain") throw new Error("Download response ownership retired");
+    };
+    const open = () => pause.opening ??= (async (): Promise<[string, OwnedStream]> => {
+      assertCurrent();
+      const result = asOptionalRecord(await this.send("Fetch.takeResponseBodyAsStream", { requestId: nativeId }));
+      if (typeof result?.stream !== "string") throw new Error("Download response has no readable native stream");
+      const alias = `${STREAM_PREFIX}${this.instanceId}:download:${++this.nextStream}`;
+      const stream: OwnedStream = { owner: claim.owner, nativeHandle: result.stream, readable: true, reading: false };
+      this.streams.set(alias, stream); pause.stream = [alias, stream];
+      try { assertCurrent(); } catch (error) { await this.closeStream(alias, stream).catch(() => {}); throw error; }
+      return [alias, stream];
+    })();
+    const headers = input.responseHeaders.map(asOptionalRecord);
+    const disposition = headers.find((header) => typeof header?.name === "string" && header.name.toLowerCase() === "content-disposition")?.value;
+    const url = input.request.url;
+    let suggestedFilename = new URL(url).pathname.split("/").at(-1) || "download.bin";
+    if (typeof disposition === "string") {
+      const encoded = /filename\*=UTF-8''([^;]+)/iu.exec(disposition)?.[1];
+      const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/iu.exec(disposition);
+      if (encoded) { try { suggestedFilename = decodeURIComponent(encoded); } catch {} }
+      else if (plain) suggestedFilename = (plain[1] ?? plain[2] ?? "download.bin").trim();
+    }
+    const response: RelayDownloadResponse = {
+      frameId: input.frameId, url, suggestedFilename,
+      read: async (size) => {
+        const [alias] = await open(); assertCurrent();
+        const operation = this.command(claim.owner, () => {}, "IO.read", { handle: alias, size });
+        if (!operation) throw new Error("Download stream is unavailable");
+        const result = asOptionalRecord(await operation); assertCurrent();
+        if (typeof result?.data !== "string" || typeof result.eof !== "boolean" ||
+            (result.base64Encoded !== undefined && typeof result.base64Encoded !== "boolean")) throw new Error("Invalid native download stream result");
+        return { data: result.data, eof: result.eof, ...(result.base64Encoded === undefined ? {} : { base64Encoded: result.base64Encoded }) };
+      },
+      finish: () => this.cleanupDownload(pause),
+      cancel: () => this.cleanupDownload(pause),
+    };
+    void claim.observer(response).catch((error: unknown) => {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.notifyDownloadFailure(failure);
+    }).finally(() => this.cleanupDownload(pause).catch(() => {}));
+  }
+
+  private cleanupDownload(pause: DownloadPause): Promise<void> {
+    pause.canceled = true;
+    return pause.cleaning ??= (async () => {
+      const results = await Promise.allSettled([
+        this.send("Fetch.failRequest", { requestId: pause.nativeId, errorReason: "Aborted" }),
+        ...(pause.stream ? [this.closeStream(...pause.stream)] : []),
+      ]);
+      this.downloadPauses.delete(pause.nativeId);
+      const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "Download response cleanup failed");
+    })();
   }
 
   private ownedLease(owner: object): Lease {
@@ -430,7 +595,11 @@ export class RelayFetch {
           throw error;
         }
       }
-      await this.nativeFetch(lease, "Fetch.disable");
+      await this.configure(async () => {
+        if (this.download) await this.nativeFetch(lease, "Fetch.enable", this.downloadParams(undefined, false));
+        else await this.nativeFetch(lease, "Fetch.disable");
+        this.normalParams = undefined;
+      });
       lease.pauses.clear();
       this.state = { kind: "idle" };
     });
