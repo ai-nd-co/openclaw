@@ -246,12 +246,12 @@ it('tabs the owner paused stay paused through the self-reload (chrome.storage.se
  await new Promise((resolve)=>setTimeout(resolve,1500));
 });
 it('0.5.4 self-update keeps the pairing; after the Hub flips its origin the worker moves to the packaged alias without enrolling again',async()=>{
- const OLD='https://hub.k8s.tele-agent.site',NEW='https://hub.k8s.ai-nd.co';
+ const OLD='https://hub.old.example',NEW='https://hub.new.example';
  // The packaged primary may differ from the stored origin: a paired browser never enrolls because of it.
  pairing.readPackagedHubConfig.mockImplementation(async()=>({hubOrigin:NEW,enrollmentKey:'k'.repeat(43),label:'Office'}));
  const paired={...record,hubOrigin:OLD};
  saved.read.mockImplementation(async()=>paired);
- const relays=['https://browser-relay.k8s.tele-agent.site','https://browser-relay.k8s.ai-nd.co'];
+ const relays=['https://browser-relay.old.example','https://browser-relay.new.example'];
  const origins=JSON.stringify({hubOrigins:[OLD,NEW],relayOrigins:relays});
  // The 0.5.4 folder as built: alias file and host_permissions both covered by hub-files.json.
  vi.stubGlobal('fetch',await servedFolder('0.5.4',{'hub-origins.json':origins},{host_permissions:[...[OLD,NEW,...relays].map((o)=>`${o}/*`)]}));
@@ -283,8 +283,8 @@ it('0.5.4 self-update keeps the pairing; after the Hub flips its origin the work
 it('an alias file that does not match the folder index blocks the self-reload',async()=>{
  saved.read.mockImplementation(async()=>record);
  device.connectHubDevice.mockImplementation(async()=>({state:'connecting',close(){},send(){}}));
- const origins=JSON.stringify({hubOrigins:['https://hub.k8s.tele-agent.site','https://hub.k8s.ai-nd.co'],relayOrigins:[]});
- vi.stubGlobal('fetch',await servedFolder('0.5.4',{'hub-origins.json':origins},{},{'hub-origins.json':origins.replace('ai-nd.co','evil.example')}));
+ const origins=JSON.stringify({hubOrigins:['https://hub.old.example','https://hub.new.example'],relayOrigins:[]});
+ vi.stubGlobal('fetch',await servedFolder('0.5.4',{'hub-origins.json':origins},{},{'hub-origins.json':origins.replace('new.example','evil.example')}));
  const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
  const api=chromeApi([],new Map(),'0.5.3');
  vi.stubGlobal('chrome',api);

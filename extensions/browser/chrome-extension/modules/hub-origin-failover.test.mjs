@@ -8,8 +8,8 @@ import { createHubHttp } from "./hub-http.js";
 import { connectWithHubOriginFailover, hubOriginCandidates, isWrongHubOrigin, parseHubOrigins,
   readPackagedHubOrigins } from "./hub-origin-failover.js";
 
-const OLD = "https://hub.k8s.tele-agent.site";
-const NEW = "https://hub.k8s.ai-nd.co";
+const OLD = "https://hub.old.example";
+const NEW = "https://hub.new.example";
 const OTHER = "https://hub.elsewhere.example";
 const ALIASES = [OLD, NEW];
 const browserId = "00000000-0000-4000-8000-000000000001";
@@ -79,7 +79,7 @@ function fakeHub({ audience, publicKeySpki, unreachable = [], overrides = {} }) 
       Buffer.from(body.signature, "base64url"), signed);
     if (!valid) return new Response(JSON.stringify({ error: "device_not_authorized" }), { status: 403 });
     return new Response(JSON.stringify({ ticket,
-      relayUrl: `wss://browser-relay.k8s.${new URL(audience()).hostname.split(".k8s.")[1]}/browser/hub/device`, expiresAt: 31_000 }));
+      relayUrl: `wss://browser-relay.${new URL(audience()).hostname.replace(/^hub\./, "")}/browser/hub/device`, expiresAt: 31_000 }));
   };
   return { fetchImpl, requests };
 }
@@ -125,7 +125,7 @@ test("a stored old origin keeps working while the Hub still accepts it", async (
   assert.equal(result.state, "connecting");
   assert.deepEqual(f.connected, [OLD]);
   assert.deepEqual(f.migrations, []);
-  assert.equal(Socket.instances[0].url, "wss://browser-relay.k8s.tele-agent.site/browser/hub/device");
+  assert.equal(Socket.instances[0].url, "wss://browser-relay.old.example/browser/hub/device");
   assert.equal((await f.store.read()).hubOrigin, OLD);
 });
 
@@ -137,7 +137,7 @@ test("after the Hub flips its origin the old name is refused, the new alias is u
   assert.deepEqual(f.hub.requests.map((r) => `${r.origin} ${r.route}`),
     [`${OLD} challenge`, `${OLD} tickets`, `${NEW} challenge`, `${NEW} tickets`]);
   assert.equal(Socket.instances.length, 1);
-  assert.equal(Socket.instances[0].url, "wss://browser-relay.k8s.ai-nd.co/browser/hub/device");
+  assert.equal(Socket.instances[0].url, "wss://browser-relay.new.example/browser/hub/device");
   const after = await f.store.read();
   assert.equal(after.hubOrigin, NEW);
   assert.deepEqual(after.retiredHubOrigins, [OLD]);
@@ -284,7 +284,7 @@ test("the packaged alias file is strict", async () => {
     { hubOrigins: ["http://hub.example"], relayOrigins: [] }, { hubOrigins: [`${OLD}/`], relayOrigins: [] },
     { hubOrigins: ALIASES }, { hubOrigins: ALIASES, relayOrigins: [], extra: 1 },
     { hubOrigins: [OLD, NEW, OTHER, "https://a.example"], relayOrigins: [] },
-    { hubOrigins: ["https://*.example.com"], relayOrigins: [] }, { hubOrigins: [OLD], relayOrigins: ["https://*.ai-nd.co"] }]) {
+    { hubOrigins: ["https://*.example.com"], relayOrigins: [] }, { hubOrigins: [OLD], relayOrigins: ["https://*.new.example"] }]) {
     assert.equal(parseHubOrigins(JSON.stringify(bad)), null, JSON.stringify(bad));
   }
   assert.equal(await readPackagedHubOrigins({ getURL: (p) => p, fetchImpl: async () => ({ ok: false, status: 404 }) }), null);
